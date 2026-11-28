@@ -3,9 +3,9 @@
 # pilsbot_simulation's sim.launch.py in its flat world with the cameras, a
 # box (test/models/costmap_test_box) spawned 2 m ahead of the robot,
 # perception.launch.py (cloud:=depth) and local_costmap.launch.py. The local
-# costmap's grid must mark the box's front face lethal, mark nothing lethal
-# elsewhere (the ground in front of the box included), and leave the space
-# between the robot and the box free.
+# costmap's grid must mark the box's front face lethal and mark nothing lethal
+# elsewhere (the ground in front of the box included), and the box's
+# inflation must end at the inflation radius.
 #
 # The grid is in odom, whose origin is the front pivot's start position, one
 # wheelbase ahead of base_footprint (ADR 0002). The test takes the cells into
@@ -43,7 +43,7 @@ BOX = Path(__file__).resolve().parent / 'models' / 'costmap_test_box' / 'model.s
 # Positions are in base_footprint (the robot stands at the world's origin).
 # The box (model.sdf), spawned with its front face at x = BOX_X: it fills
 # x in [BOX_X, BOX_X + 0.4], y in [-0.4, 0.4]. The OAK (some 0.82 m ahead of
-# base_footprint) sees the floor from about x = 1.5 on, so the floor in front
+# base_footprint) sees the floor from about x = 1.45 on, so the floor in front
 # of the box is in view.
 BOX_X = 2.0
 BOX_OUTLINE = (BOX_X, BOX_X + 0.4, -0.4, 0.4)  # x0, x1, y0, y1
@@ -54,7 +54,8 @@ MARGIN = 0.1
 # face: a cell apart, y = -0.3, -0.25, ... 0.3.
 FACE_ROWS = np.linspace(-0.3, 0.3, 13)
 # Between the robot (its footprint ends at x = 0.83) and the box, out of the
-# inflation radius (0.55 m) around the face: free (cost 0).
+# inflation radius (0.55 m) around the face: cost 0. The OAK does not see this
+# floor, so it holds no data (see test_3).
 FREE = (1.0, BOX_X - 0.55 - 0.05, -0.4, 0.4)
 
 # nav2_costmap_2d's OccupancyGrid values: LETHAL_OBSTACLE (254) is 100,
@@ -203,8 +204,11 @@ class TestCostmap(unittest.TestCase):
             f'{describe(grid)}')
 
     def test_2_nothing_but_the_box_is_lethal(self):
-        # The ground in front of the box, a mirrored or rotated cloud, or the
-        # robot itself would mark cells elsewhere.
+        # The ground in front of the box (the floor the OAK sees, x 1.45 to
+        # 2.0), a rotated or shifted cloud, or the robot itself would mark
+        # cells elsewhere. Not a cloud mirrored left-right: the box is centred
+        # on y = 0, so that marks the same cells. test_frame.launch.py covers
+        # mirroring.
         grid = self.marked_grid()
         x0, x1, y0, y1 = BOX_OUTLINE
         lethal = grid.lethal_cells()
@@ -215,7 +219,13 @@ class TestCostmap(unittest.TestCase):
                          f'lethal cells outside the box, e.g. {elsewhere[:5].tolist()}; '
                          f'{describe(grid)}')
 
-    def test_3_the_space_in_front_of_the_box_is_free(self):
+    def test_3_nothing_inflates_into_the_space_in_front_of_the_box(self):
+        # A guard against inflation from wrong marks, not a check that the
+        # camera saw free floor: the OAK does not see FREE, and the local
+        # costmap does not track unknown space, so FREE has cost 0 with no
+        # data at all (test_1 fails then). It fails when the box inflates
+        # beyond the inflation radius, or when marks elsewhere (the ground
+        # further out, the robot itself) inflate into the band.
         grid = self.marked_grid()
         values = grid.values[grid.region(*FREE)]
 

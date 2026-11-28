@@ -7,8 +7,10 @@
 # repository), x forward, y left. Steering straight ahead, counter-clockwise
 # from the front right:
 #   x  0.83         front of the OAK-D Lite: front frame bar at wheelbase +
-#                   0.13 = 0.80 (URDF), OAK 0.02 ahead of it (URDF cam_pos_x),
-#                   housing 17.5 mm deep (OAK-D Lite spec)
+#                   0.13 = 0.80 (URDF), OAK frame 0.02 ahead of it (URDF
+#                   cam_pos_x), which is the centre of the 17.5 mm deep housing
+#                   (OAK-D Lite spec), so half the housing depth: 0.82 +
+#                   0.00875 = 0.829
 #   y +-0.265       frame side bars: +-0.255 + bar radius 0.01 (URDF)
 #   x  0.795/0.545  front wheels' front/rear edge: wheelbase 0.67 +- wheel
 #                   radius 0.125 (robot profile)
