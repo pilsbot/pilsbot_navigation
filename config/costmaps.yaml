@@ -1,12 +1,39 @@
+# Nav2 costmaps of Pilsbot, both fed from the OAK-D's point cloud
+# (/camera/points, perception.launch.py). The layout is Nav2's
+# (<costmap>/<costmap>); local_costmap.launch.py starts the local one alone.
+#
+# Footprint (both costmaps; Nav2 takes it as a string). Origin: base_footprint,
+# the rear axle centre on the ground (docs/adr/0002 in the workspace
+# repository), x forward, y left. Steering straight ahead, counter-clockwise
+# from the front right:
+#   x  0.83         front of the OAK-D Lite: front frame bar at wheelbase +
+#                   0.13 = 0.80 (URDF), OAK 0.02 ahead of it (URDF cam_pos_x),
+#                   housing 17.5 mm deep (OAK-D Lite spec)
+#   y +-0.265       frame side bars: +-0.255 + bar radius 0.01 (URDF)
+#   x  0.795/0.545  front wheels' front/rear edge: wheelbase 0.67 +- wheel
+#                   radius 0.125 (robot profile)
+#   y +-0.335       front wheels' outer side: front_track 0.62 / 2 + half the
+#                   wheel width 0.05 / 2 (profile, URDF)
+#   x -0.125        rear wheels' rear edge: -wheel radius 0.125 (profile)
+#   y +-0.31        rear wheels' outer side: rear_track 0.54 / 2 + half the
+#                   wheel width 0.08 / 2 (profile, URDF)
+#   x -0.15         back frame bar: wheelbase + 0.13 - frame length 0.94 -
+#                   bar radius 0.01 (URDF)
+# The front axle turns about its centre (x 0.67): steered far, the front
+# wheels swing out to 0.36 m from it, beyond this outline.
+#
+# Obstacle heights: the ground does not mark. min_obstacle_height 0.1 m is
+# above the depth noise and the pitch of a driving robot; tune on the robot.
+
 global_costmap:
   global_costmap:
     ros__parameters:
       update_frequency: 1.0
       publish_frequency: 1.0
       global_frame: map
-      robot_base_frame: base_link
+      robot_base_frame: base_footprint
       use_sim_time: True
-      robot_radius: 0.22
+      footprint: "[[0.83, -0.265], [0.83, 0.265], [0.795, 0.335], [0.545, 0.335], [-0.125, 0.31], [-0.15, 0.265], [-0.15, -0.265], [-0.125, -0.31], [0.545, -0.335], [0.795, -0.335]]"
       resolution: 0.05
       track_unknown_space: false
       rolling_window: false
@@ -18,8 +45,9 @@ global_costmap:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: True
         observation_sources: pointcloud
-        scan:
-          topic: /points
+        pointcloud:
+          topic: /camera/points
+          min_obstacle_height: 0.1
           max_obstacle_height: 2.0
           clearing: True
           marking: True
@@ -40,13 +68,15 @@ local_costmap:
       update_frequency: 5.0
       publish_frequency: 2.0
       global_frame: odom
-      robot_base_frame: base_link
+      robot_base_frame: base_footprint
       use_sim_time: True
       rolling_window: true
-      width: 3
-      height: 3
+      # Centred on base_footprint: holds the camera's whole marking range,
+      # OAK at x 0.82 + obstacle_range 3.0 < 4.0.
+      width: 8
+      height: 8
       resolution: 0.05
-      robot_radius: 0.22
+      footprint: "[[0.83, -0.265], [0.83, 0.265], [0.795, 0.335], [0.545, 0.335], [-0.125, 0.31], [-0.15, 0.265], [-0.15, -0.265], [-0.125, -0.31], [0.545, -0.335], [0.795, -0.335]]"
       plugins: ["stvl_layer", "inflation_layer"]
       stvl_layer:
         plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
@@ -67,11 +97,11 @@ local_costmap:
         observation_sources: pointcloud
         pointcloud:
           data_type: PointCloud2
-          topic: /intel_realsense_r200_depth/points
+          topic: /camera/points
           marking: true
           clearing: true
           obstacle_range: 3.0
-          min_obstacle_height: 0.0
+          min_obstacle_height: 0.1
           max_obstacle_height: 2.0
           expected_update_rate: 0.0
           observation_persistence: 0.0
@@ -81,8 +111,12 @@ local_costmap:
           clear_after_reading: true
           max_z: 7.0
           min_z: 0.1
-          vertical_fov_angle: 0.8745
-          horizontal_fov_angle: 1.048
+          # Clearing frustum: the OAK-D Lite's depth field of view, its
+          # stereo cameras (OV7251) at mjpeg_node's 400p: HFOV 73 deg =
+          # 1.27 rad (Luxonis spec), VFOV 2 atan(tan(1.27 / 2) * 400 / 640)
+          # = 0.863 rad, as pilsbot_description's depth sensor.
+          vertical_fov_angle: 0.863
+          horizontal_fov_angle: 1.27
           decay_acceleration: 15.0
           model_type: 0
       inflation_layer:

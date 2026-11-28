@@ -18,7 +18,7 @@ COSTMAP_NAMES = sorted(OBSERVATION_LAYERS)
 
 
 def costmap(name):
-    """The ros__parameters of one costmap, as Nav2 nests them (<name>/<name>)."""
+    """Return the ros__parameters of one costmap, as Nav2 nests them (<name>/<name>)."""
     return yaml.safe_load(COSTMAPS.read_text())[name][name]['ros__parameters']
 
 

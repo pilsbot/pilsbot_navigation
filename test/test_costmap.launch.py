@@ -165,7 +165,7 @@ class TestCostmap(unittest.TestCase):
         rclpy.shutdown()
 
     def wait_for_the_box(self):
-        """The first grid that marks every row across the face (or the last one)."""
+        """Wait for a grid that marks every row across the face; else keep the last one."""
         # Once per run: the tests after a failed wait use the last grid.
         type(self).waited = True
         deadline = time.monotonic() + GRID_TIMEOUT

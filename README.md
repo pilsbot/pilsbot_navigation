@@ -1,8 +1,9 @@
 # pilsbot_navigation
 
-Perception and navigation for Pilsbot: the OAK-D's point cloud, and the Nav2
-costmap configuration (`config/costmaps.yaml`). The same launch files run on
-the robot and in the simulation (`pilsbot_simulation`).
+Perception and navigation for Pilsbot: the OAK-D's point cloud, the Nav2
+costmap configuration (`config/costmaps.yaml`) and a standalone local
+costmap. The same launch files run on the robot and in the simulation
+(`pilsbot_simulation`).
 
 ## Point cloud: `perception.launch.py`
 
@@ -62,6 +63,48 @@ ros2 run image_transport republish compressed raw --ros-args \
 
 The depth image is published raw.
 
+## Costmaps: `config/costmaps.yaml`
+
+Nav2's `global_costmap` and `local_costmap`, in Nav2's layout
+(`<costmap>/<costmap>`), for a later Nav2 bringup.
+
+- **Frames:** `robot_base_frame: base_footprint`, the rear axle centre on the
+  ground (ADR 0002); global frame `map` (global) and `odom` (local).
+- **Footprint:** a polygon around the frame, the OAK and the wheels, steering
+  straight ahead; the comment at the top of the file names the source of
+  each number (robot profile, URDF, OAK-D Lite spec). Steered far, the front
+  wheels swing beyond it.
+- **Input:** both read `/camera/points` (`perception.launch.py`). The global
+  costmap's `obstacle_layer` and the local costmap's STVL layer each have one
+  observation source, `pointcloud`. Points below 0.1 m do not mark, so the
+  ground is no obstacle. The STVL clearing frustum is the OAK-D Lite's depth
+  field of view at 400p (1.27 x 0.863 rad).
+- **Local window:** 8 x 8 m around the robot, so that it holds the camera's
+  marking range (the OAK is 0.82 m ahead of `base_footprint`, plus
+  `obstacle_range` 3 m).
+
+### The local costmap on its own: `local_costmap.launch.py`
+
+```bash
+ros2 launch pilsbot_navigation perception.launch.py use_sim_time:=true
+ros2 launch pilsbot_navigation local_costmap.launch.py use_sim_time:=true
+```
+
+`nav2_costmap_2d`'s standalone node with the `local_costmap` parameters and a
+`nav2_lifecycle_manager` (`lifecycle_manager_costmap`) that configures and
+activates it, without the rest of Nav2: for tests and Foxglove. It needs
+`/camera/points` and the controller's `odom` -> `base_footprint`.
+
+Humble's standalone node always names itself `/costmap/costmap`, so the grid
+is on **`/costmap/costmap`** (`nav_msgs/OccupancyGrid`, transient local), with
+`/costmap/costmap_updates`, `/costmap/published_footprint` and the STVL
+voxels on `/costmap/voxel_grid`. A full Nav2 bringup names the same costmap
+`/local_costmap/local_costmap`.
+
+| Argument | Values | |
+|---|---|---|
+| `use_sim_time` | `false` (default), `true` | `true` in the simulation |
+
 ## Tests
 
 ```bash
@@ -69,8 +112,10 @@ colcon test --packages-select pilsbot_navigation                        # all
 colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # without Gazebo
 ```
 
-- `test/test_perception_launch.py`: what `perception.launch.py` starts for
-  each argument (no ROS graph, fast).
+- `test/test_perception_launch.py`, `test/test_local_costmap_launch.py`:
+  what the launch files start for each argument (no ROS graph, fast).
+- `test/test_costmaps_config.py`: `costmaps.yaml`'s frames, footprint (it
+  holds the robot profile's wheels), observation sources and frustum.
 - `test/test_frame.launch.py` (label `gazebo`): the **frame test**. It starts
   `pilsbot_simulation`'s `sim.launch.py` headless with the cameras, spawns a
   textured target 3 m ahead of the robot (`test/models/frame_test_target`)
@@ -80,3 +125,10 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   rotated. A few minutes per pipeline; it skips itself where Gazebo
   Fortress, `ros_gz`, `gz_ros2_control` or `pilsbot_simulation` are missing,
   or with `PILSBOT_SKIP_GAZEBO_TESTS=1`.
+- `test/test_costmap.launch.py` (label `gazebo`): the **costmap test**. The
+  sim as above with a plain box 2 m ahead of the robot
+  (`test/models/costmap_test_box`), `perception.launch.py` (`cloud:=depth`)
+  and `local_costmap.launch.py`. Taken into `base_footprint`, the grid must
+  mark the box's front face lethal, nothing else (the ground in front of the
+  box is in view), and leave the space between the robot and the box free.
+  Under a minute once Gazebo runs.

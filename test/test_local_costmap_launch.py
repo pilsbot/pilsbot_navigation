@@ -25,7 +25,7 @@ def expand(**arguments):
 
 
 def nodes(**arguments):
-    """The context and {(package, executable): Node}."""
+    """Return the context and {(package, executable): Node}."""
     context, actions = expand(**arguments)
     found = {}
     for action in actions:
