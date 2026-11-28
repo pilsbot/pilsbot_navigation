@@ -2,11 +2,13 @@
 #
 # pilsbot_simulation's sim.launch.py in its flat world with the cameras, the
 # frame test's textured target (test/models/frame_test_target) 3 m ahead of
-# the robot, so that the cameras see features, and mapping.launch.py with a
-# fresh database in a temporary directory. rtabmap must put the camera input
-# into its map while the robot stands, add the path when the robot drives
-# 0.6 m forward, publish map -> odom, and its occupancy grid (/map) must mark
-# the target and not the floor in front of it.
+# the robot, so that the cameras see features, and mapping.launch.py with
+# delete_db_on_start:=true on a temporary directory that holds an old,
+# unreadable database file. rtabmap must delete it and start a new database,
+# put the camera input into its map while the robot stands, add the path
+# when the robot drives 0.6 m forward, be the one that publishes map -> odom,
+# and its occupancy grid (/map) must mark the target and not the floor in
+# front of it.
 #
 # Needs Gazebo Fortress (ign), ros_gz, gz_ros2_control, pilsbot_simulation
 # and rtabmap, and takes a few minutes per input. It is skipped where they
@@ -36,6 +38,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from rtabmap_msgs.msg import MapGraph
 import tf2_ros
+from tf2_msgs.msg import TFMessage
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sim_test_support import gazebo_unavailable, launch_file, NothingLeftBehind, \
@@ -70,9 +73,18 @@ LATERAL = 0.1
 MAP_TO_ODOM_SHIFT = 0.1
 MAP_TO_ODOM_YAW = 0.05
 
+# What the temporary directory holds before the launch: not an SQLite file,
+# so rtabmap can only start if delete_db_on_start deletes it (without -d it
+# stops with "file is not a database").
+OLD_DATABASE = b'an old map, not an SQLite database\n'
+SQLITE_HEADER = b'SQLite format 3\x00'
+RTABMAP_NODE = '/rtabmap/rtabmap'
+
 # Wall-clock limits: with the cameras the sim runs at about 0.2-0.5 of real
 # time, the robot spawns only once Gazebo runs, and the controllers activate
-# after that.
+# after that. Together, with startup and shutdown, they stay below the
+# CTest TIMEOUT in CMakeLists.txt for both inputs.
+DATABASE_TIMEOUT = 60.0
 FIRST_NODE_TIMEOUT = 400.0
 DRIVE_TIMEOUT = 180.0
 PATH_TIMEOUT = 120.0
@@ -96,8 +108,10 @@ def unavailable():
 @pytest.mark.launch_test
 def generate_test_description(input_):
     # A new map each run, away from ~/.ros/rtabmap.db. Removed with the
-    # test process.
+    # test process. The old file there must go (delete_db_on_start).
     database = tempfile.TemporaryDirectory(prefix='pilsbot_mapping_test_')
+    database_path = Path(database.name) / 'rtabmap.db'
+    database_path.write_bytes(OLD_DATABASE)
     return LaunchDescription(partition_actions() + [
         # model:// in the target's texture.
         AppendEnvironmentVariable('IGN_GAZEBO_RESOURCE_PATH', str(MODELS)),
@@ -114,9 +128,9 @@ def generate_test_description(input_):
                 str(launch_file('pilsbot_navigation', 'mapping.launch.py'))),
             launch_arguments={'input': input_, 'use_sim_time': 'true',
                               'delete_db_on_start': 'true',
-                              'database_path': str(Path(database.name) / 'rtabmap.db')}.items()),
+                              'database_path': str(database_path)}.items()),
         launch_testing.actions.ReadyToTest(),
-    ]), {'input_': input_, 'database': database}
+    ]), {'input_': input_, 'database': database, 'database_path': database_path}
 
 
 def yaw_of(q):
@@ -144,6 +158,15 @@ class TestMapping(unittest.TestCase):
         cls.graph = None
         cls.grid = None
         cls.odom = None
+        # Every (parent, child) seen on /tf and /tf_static that involves the
+        # map frame or has odom as child.
+        cls.map_odom_links = {'/tf': set(), '/tf_static': set()}
+        cls.node.create_subscription(
+            TFMessage, '/tf', lambda m: cls.on_tf('/tf', m), 100)
+        cls.node.create_subscription(
+            TFMessage, '/tf_static', lambda m: cls.on_tf('/tf_static', m),
+            QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE,
+                       durability=DurabilityPolicy.TRANSIENT_LOCAL))
         cls.node.create_subscription(MapGraph, '/rtabmap/mapGraph', cls.on_graph, 10)
         # rtabmap latches the grid (transient local, reliable).
         cls.node.create_subscription(
@@ -169,6 +192,14 @@ class TestMapping(unittest.TestCase):
     @classmethod
     def on_odom(cls, message):
         cls.odom = message
+
+    @classmethod
+    def on_tf(cls, topic, message):
+        for transform in message.transforms:
+            parent = transform.header.frame_id.lstrip('/')
+            child = transform.child_frame_id.lstrip('/')
+            if 'map' in (parent, child) or child == 'odom':
+                cls.map_odom_links[topic].add((parent, child))
 
     def spin_until(self, condition, timeout, every=None):
         """Spin until condition() is true; call every() about 20 times a second."""
@@ -200,6 +231,19 @@ class TestMapping(unittest.TestCase):
             return 0.0, 0.0
         first, last = self.graph.poses[0].position, self.graph.poses[-1].position
         return last.x - first.x, last.y - first.y
+
+    def test_0_delete_db_on_start_replaced_the_old_database(self, database_path, input_):
+        # rtabmap deletes the file when it starts, before any image
+        # arrives, and creates a new database; in between there is no file.
+        def replaced():
+            try:
+                with open(database_path, 'rb') as database:
+                    return database.read(len(SQLITE_HEADER)) == SQLITE_HEADER
+            except FileNotFoundError:
+                return False
+
+        self.assertTrue(self.spin_until(replaced, DATABASE_TIMEOUT),
+                        f'{input_}: {database_path} still holds the old file')
 
     def test_1_rtabmap_maps_the_camera_input(self, input_):
         # A node needs a pair of images (synced by the input's sync node),
@@ -237,8 +281,21 @@ class TestMapping(unittest.TestCase):
         self.assertTrue(found, f'{input_}: no map -> odom on /tf')
         transform = self.tf_buffer.lookup_transform('map', 'odom', Time()).transform
 
+        # Nothing else publishes map -> odom: since the start, odom's only
+        # parent and map's only child on /tf is the other, nothing static
+        # involves either, and rtabmap publishes /tf. Humble's TF listeners
+        # do not record who sent a transform, so a second dynamic map -> odom
+        # beside rtabmap's would still pass.
+        self.assertEqual(self.map_odom_links, {'/tf': {('map', 'odom')}, '/tf_static': set()},
+                         f'{input_}: transforms with map, or into odom')
+        publishers = {f'{info.node_namespace.rstrip("/")}/{info.node_name}'
+                      for info in self.node.get_publishers_info_by_topic('/tf')}
+        self.assertIn(RTABMAP_NODE, publishers, f'{input_}: /tf publishers {publishers}')
+
         # A short straight drive needs no correction; a large one means the
-        # camera data disagrees with the odometry (a frame error).
+        # camera data disagrees with the odometry. A camera frame error that
+        # rtabmap does not correct shows in test_4 instead: the grid puts
+        # the camera's points into map through the camera's transform.
         shift = math.hypot(transform.translation.x, transform.translation.y)
         yaw = yaw_of(transform.rotation)
         self.node.get_logger().info(f'{input_}: map -> odom shift {shift:.4f} m, yaw {yaw:+.4f}')

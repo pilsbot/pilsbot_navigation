@@ -19,8 +19,8 @@ if(BUILD_TESTING)
   # Headless Gazebo runs: the frame test (one per cloud:= pipeline), the
   # costmap test and the mapping test (one per input:=). They skip
   # themselves where Gazebo or pilsbot_simulation (or, for the mapping
-  # test, rtabmap) is missing. Label "gazebo": `colcon test --ctest-args -LE gazebo` leaves
-  # them out.
+  # test, rtabmap) is missing. Label "gazebo":
+  # `colcon test --ctest-args -LE gazebo` leaves them out.
   find_package(ament_cmake_ros REQUIRED)
   find_package(launch_testing_ament_cmake REQUIRED)
   # RUNNER picks a free ROS_DOMAIN_ID. It goes before LABELS, which would
@@ -33,9 +33,11 @@ if(BUILD_TESTING)
     RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
     TIMEOUT 600
     LABELS "launch_test;gazebo")
+  # The mapping test's own waits add up to 850 s per input, 1700 s for
+  # both; the rest is for starting and stopping the sim twice.
   add_launch_test(test/test_mapping.launch.py
     RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
-    TIMEOUT 1500
+    TIMEOUT 2000
     LABELS "launch_test;gazebo")
 endif()
 

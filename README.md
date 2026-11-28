@@ -187,9 +187,11 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   Under a minute once Gazebo runs.
 - `test/test_mapping.launch.py` (label `gazebo`): the **mapping test**, once
   per `input` value. The sim as above with the frame test's textured target
-  3 m ahead (features for rtabmap) and `mapping.launch.py` with a new
-  database in a temporary directory. rtabmap must map the standing robot,
-  add the path when it drives 0.6 m forward, publish `map` -> `odom`
-  without a correction on that straight drive, and its grid must mark the
-  target's face and leave the floor in front of it free. It also skips
-  itself without rtabmap.
+  3 m ahead (features for rtabmap) and `mapping.launch.py` with
+  `delete_db_on_start:=true` on a temporary directory that holds an old,
+  unreadable database file. rtabmap must replace the file with a new
+  database, map the standing robot, add the path when it drives 0.6 m
+  forward and publish `map` -> `odom` without a correction on that straight
+  drive; on `/tf` and `/tf_static` nothing else may give `odom` a parent or
+  `map` a child. Its grid must mark the target's face and leave the floor in
+  front of it free. It also skips itself without rtabmap.
