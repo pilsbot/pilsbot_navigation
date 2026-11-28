@@ -9,6 +9,11 @@
      left image border, still covers it. The tower on one side only makes a
      mirrored (y) or upside-down (z) cloud show.
 
+     Both parts are boards 2 cm thick. A deep tower would show its right
+     side (y = 0) to the right camera (y = -0.04) but not to the left one
+     (y = +0.04); stereo matching then puts points up to 20 cm behind the
+     face there.
+
      The random grey texture gives stereo matching something to match: a
      plain colour gives no disparity (pilsbot/pilsbot_simulation#4). It is
      128 x 128 uniform random grey levels (numpy default_rng(0)). -->
@@ -16,12 +21,12 @@
   <model name="frame_test_target">
     <static>true</static>
     <link name="low">
-      <pose>0.2 0 0.25 0 0 0</pose>
+      <pose>0.01 0 0.25 0 0 0</pose>
       <collision name="collision">
-        <geometry><box><size>0.4 1.6 0.5</size></box></geometry>
+        <geometry><box><size>0.02 1.6 0.5</size></box></geometry>
       </collision>
       <visual name="visual">
-        <geometry><box><size>0.4 1.6 0.5</size></box></geometry>
+        <geometry><box><size>0.02 1.6 0.5</size></box></geometry>
         <material>
           <ambient>1 1 1 1</ambient>
           <diffuse>1 1 1 1</diffuse>
@@ -34,12 +39,12 @@
       </visual>
     </link>
     <link name="tower">
-      <pose>0.2 0.4 0.75 0 0 0</pose>
+      <pose>0.01 0.4 0.75 0 0 0</pose>
       <collision name="collision">
-        <geometry><box><size>0.4 0.8 0.5</size></box></geometry>
+        <geometry><box><size>0.02 0.8 0.5</size></box></geometry>
       </collision>
       <visual name="visual">
-        <geometry><box><size>0.4 0.8 0.5</size></box></geometry>
+        <geometry><box><size>0.02 0.8 0.5</size></box></geometry>
         <material>
           <ambient>1 1 1 1</ambient>
           <diffuse>1 1 1 1</diffuse>
