@@ -1,9 +1,9 @@
 # pilsbot_navigation
 
-Perception and navigation for Pilsbot: the OAK-D's point cloud, the Nav2
-costmap configuration (`config/costmaps.yaml`) and a standalone local
-costmap. The same launch files run on the robot and in the simulation
-(`pilsbot_simulation`).
+Perception and navigation for Pilsbot: the OAK-D's point cloud, mapping
+with rtabmap, the Nav2 costmap configuration (`config/costmaps.yaml`) and a
+standalone local costmap. The same launch files run on the robot and in the
+simulation (`pilsbot_simulation`).
 
 ## Point cloud: `perception.launch.py`
 
@@ -50,9 +50,11 @@ pipeline runs on real data:
 
 `mjpeg_node` publishes the left and right images as JPEG only
 (`/camera/{left,right}/image_rect/compressed`; its `enable_raw_decode` is
-for the colour image). The pipelines read raw images, so for
-`cloud:=stereo` decode them first with image_transport's `republish`, one per
-camera, onto the topic the pipeline reads:
+for the colour image). The pipelines read raw images, so decode the ones a
+pipeline reads first with image_transport's `republish`, one per camera,
+onto the topic the pipeline reads: both for `cloud:=stereo`, none for
+`cloud:=depth` (it reads only the depth image), and for `mapping.launch.py`
+the left one with `input:=depth`, both with `input:=stereo`.
 
 ```bash
 ros2 run image_transport republish compressed raw --ros-args \
@@ -62,6 +64,56 @@ ros2 run image_transport republish compressed raw --ros-args \
 ```
 
 The depth image is published raw.
+
+## Mapping: `mapping.launch.py`
+
+```bash
+ros2 launch pilsbot_navigation mapping.launch.py                     # robot, input:=depth
+ros2 launch pilsbot_navigation mapping.launch.py use_sim_time:=true  # simulation
+ros2 launch pilsbot_navigation mapping.launch.py input:=stereo use_sim_time:=true delete_db_on_start:=true
+```
+
+rtabmap (`rtabmap_slam`) builds a map from the OAK-D's images and the wheel
+odometry and publishes **`map` -> `odom`**; nothing else does. With the
+controller's `odom` -> `base_footprint` the frames are `map` -> `odom` ->
+`base_footprint`. It needs `ros-humble-rtabmap-ros`.
+
+| Argument | Values | |
+|---|---|---|
+| `input` | `depth` (default), `stereo` | which images rtabmap maps |
+| `use_sim_time` | `false` (default), `true` | `true` in the simulation |
+| `sync` | `approximate` (default), `exact` | how the images of a pair are matched |
+| `delete_db_on_start` | `false` (default), `true` | `true`: start a new map |
+| `database_path` | default `~/.ros/rtabmap.db` | the map database |
+
+- **`input:=depth`:** the left mono image and the depth image
+  (`/camera/left/image_rect`, `/camera/stereo/depth`, both in
+  `oak_left_camera_optical_frame`) with `/camera/left/camera_info`, paired by
+  `rtabmap_sync`'s `rgbd_sync`. On the robot `mjpeg_node` needs
+  `enable_depth:=true`.
+- **`input:=stereo`:** the rectified pair `/camera/{left,right}/image_rect`
+  and their `camera_info`, paired by `rtabmap_sync`'s `stereo_sync`. rtabmap
+  takes the baseline from the right camera's P[3].
+- **`sync`:** as in `perception.launch.py`. `approximate` pairs images up to
+  0.03 s apart: below half the cameras' 15 Hz frame period.
+- **Odometry:** the controller's, read from its `odom` -> `base_footprint`
+  transform at each pair's stamp (`odom_frame_id: odom`), not from `/odom`.
+  No visual odometry. rtabmap maps in the plane (`Reg/Force3DoF`).
+- **Map:** the database is kept between runs and the map continued (rtabmap
+  starts a new session in it) unless `delete_db_on_start:=true`. The
+  occupancy grid is on **`/map`** (for the global costmap's static layer):
+  points up to 0.1 m above `base_footprint` are ground, up to 2 m obstacles,
+  as in `costmaps.yaml` (rtabmap's normals segmentation marked the floor
+  from some 2 m ahead as obstacles); isolated points are dropped.
+  rtabmap's other topics are under `/rtabmap` (`/rtabmap/mapGraph`,
+  `/rtabmap/cloud_map`, ...). No viewer is started: Foxglove, or
+  `rtabmap-databaseViewer ~/.ros/rtabmap.db` afterwards.
+
+On the robot, `mjpeg_node` needs to publish `camera_info` and, for
+`input:=depth`, the depth image (see above). The JPEG images need decoding
+with `republish` (see above): **both inputs read the left image raw**, so
+`input:=depth` needs the left camera's `republish`, `input:=stereo` both.
+Without it, the sync node gets no left image and rtabmap builds no map.
 
 ## Costmaps: `config/costmaps.yaml`
 
@@ -112,8 +164,9 @@ colcon test --packages-select pilsbot_navigation                        # all
 colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # without Gazebo
 ```
 
-- `test/test_perception_launch.py`, `test/test_local_costmap_launch.py`:
-  what the launch files start for each argument (no ROS graph, fast).
+- `test/test_perception_launch.py`, `test/test_local_costmap_launch.py`,
+  `test/test_mapping_launch.py`: what the launch files start for each
+  argument (no ROS graph, fast).
 - `test/test_costmaps_config.py`: `costmaps.yaml`'s frames, footprint (it
   holds the robot profile's wheels), observation sources and frustum.
 - `test/test_frame.launch.py` (label `gazebo`): the **frame test**. It starts
@@ -132,3 +185,13 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   mark the box's front face lethal, nothing else (the ground in front of the
   box is in view), and leave the space between the robot and the box free.
   Under a minute once Gazebo runs.
+- `test/test_mapping.launch.py` (label `gazebo`): the **mapping test**, once
+  per `input` value. The sim as above with the frame test's textured target
+  3 m ahead (features for rtabmap) and `mapping.launch.py` with
+  `delete_db_on_start:=true` on a temporary directory that holds an old,
+  unreadable database file. rtabmap must replace the file with a new
+  database, map the standing robot, add the path when it drives 0.6 m
+  forward and publish `map` -> `odom` without a correction on that straight
+  drive; on `/tf` and `/tf_static` nothing else may give `odom` a parent or
+  `map` a child. Its grid must mark the target's face and leave the floor in
+  front of it free. It also skips itself without rtabmap.
