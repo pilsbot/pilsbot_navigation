@@ -1,6 +1,7 @@
 # config/costmaps.yaml: frames, footprint and observation sources of both
 # costmaps.
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
 from ament_index_python.packages import get_package_share_directory, PackageNotFoundError
 import pytest
@@ -15,6 +16,8 @@ OBSERVATION_LAYERS = {
     'local_costmap': 'stvl_layer',
 }
 COSTMAP_NAMES = sorted(OBSERVATION_LAYERS)
+
+XACRO = '{http://www.ros.org/wiki/xacro}'
 
 
 def costmap(name):
@@ -38,12 +41,23 @@ def contains(polygon, point):
     return inside
 
 
-def robot_profile_geometry():
+def description_share():
     try:
-        share = Path(get_package_share_directory('pilsbot_description'))
+        return Path(get_package_share_directory('pilsbot_description'))
     except PackageNotFoundError:
         pytest.skip('pilsbot_description is not installed')
-    return yaml.safe_load((share / 'profiles' / 'pilsbot.yaml').read_text())['geometry']
+
+
+def robot_profile_geometry():
+    return yaml.safe_load(
+        (description_share() / 'profiles' / 'pilsbot.yaml').read_text())['geometry']
+
+
+def urdf_wheel_widths():
+    """Return the front and rear wheel widths, the URDF's wheel cylinder lengths."""
+    robot = ET.parse(description_share() / 'urdf' / 'pilsbot.urdf.xacro').getroot()
+    properties = {p.get('name'): p.get('value') for p in robot.iter(XACRO + 'property')}
+    return float(properties['front_wheel_length']), float(properties['rear_wheel_length'])
 
 
 @pytest.mark.parametrize('name', COSTMAP_NAMES)
@@ -67,18 +81,24 @@ def test_both_costmaps_have_the_same_footprint():
 
 @pytest.mark.parametrize('name', COSTMAP_NAMES)
 def test_the_footprint_holds_the_wheels_of_the_robot_profile(name):
-    # Steering straight ahead: each wheel's front and rear edge on its
-    # centre line, the origin at the rear axle centre.
+    # Steering straight ahead, the origin at the rear axle centre: the four
+    # corners of each wheel's outline seen from above, its front and rear
+    # edge (wheel radius, profile) times its inner and outer side (track
+    # from the profile, width from the URDF). The outer corners are vertices
+    # of the polygon, so each corner moves 1 mm into the wheel to be inside.
     geometry = robot_profile_geometry()
-    radius = geometry['wheel_radius']
-    wheels = []
-    for x, track in [(0.0, geometry['rear_track']),
-                     (geometry['wheelbase'], geometry['front_track'])]:
+    front_width, rear_width = urdf_wheel_widths()
+    radius = geometry['wheel_radius'] - 0.001
+    corners = []
+    for x, track, width in [(0.0, geometry['rear_track'], rear_width),
+                            (geometry['wheelbase'], geometry['front_track'], front_width)]:
+        half_width = width / 2 - 0.001
         for y in [track / 2, -track / 2]:
-            wheels += [(x - radius, y), (x + radius, y)]
+            corners += [(x + dx, y + dy) for dx in [-radius, radius]
+                        for dy in [-half_width, half_width]]
     polygon = footprint(name)
 
-    assert [w for w in wheels if not contains(polygon, w)] == []
+    assert [c for c in corners if not contains(polygon, c)] == []
 
 
 @pytest.mark.parametrize('name', COSTMAP_NAMES)
