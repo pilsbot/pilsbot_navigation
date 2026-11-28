@@ -14,10 +14,12 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_perception_launch test/test_perception_launch.py)
   ament_add_pytest_test(test_local_costmap_launch test/test_local_costmap_launch.py)
   ament_add_pytest_test(test_costmaps_config test/test_costmaps_config.py)
+  ament_add_pytest_test(test_mapping_launch test/test_mapping_launch.py)
 
-  # Headless Gazebo runs: the frame test (one per cloud:= pipeline) and the
-  # costmap test. They skip themselves where Gazebo or pilsbot_simulation is
-  # missing. Label "gazebo": `colcon test --ctest-args -LE gazebo` leaves
+  # Headless Gazebo runs: the frame test (one per cloud:= pipeline), the
+  # costmap test and the mapping test (one per input:=). They skip
+  # themselves where Gazebo or pilsbot_simulation (or, for the mapping
+  # test, rtabmap) is missing. Label "gazebo": `colcon test --ctest-args -LE gazebo` leaves
   # them out.
   find_package(ament_cmake_ros REQUIRED)
   find_package(launch_testing_ament_cmake REQUIRED)
@@ -30,6 +32,10 @@ if(BUILD_TESTING)
   add_launch_test(test/test_costmap.launch.py
     RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
     TIMEOUT 600
+    LABELS "launch_test;gazebo")
+  add_launch_test(test/test_mapping.launch.py
+    RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
+    TIMEOUT 1500
     LABELS "launch_test;gazebo")
 endif()
 

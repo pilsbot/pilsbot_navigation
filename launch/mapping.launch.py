@@ -1,0 +1,138 @@
+"""
+Mapping with rtabmap on the OAK-D's images, for the robot and the sim.
+
+input:=depth (default): the left mono image + the depth image
+(/camera/left/image_rect, /camera/stereo/depth, both in the left optical
+frame) and the left camera_info, paired by rtabmap_sync's rgbd_sync.
+input:=stereo: the rectified pair /camera/{left,right}/image_rect + their
+camera_info, paired by rtabmap_sync's stereo_sync.
+
+rtabmap (rtabmap_slam) reads the paired images, takes the odometry from the
+controller's odom -> base_footprint transform at each pair's stamp (no
+visual odometry) and publishes map -> odom. Its topics are under /rtabmap,
+the occupancy grid on /map (for the global costmap's static layer). The map
+database is database_path (rtabmap's default, ~/.ros/rtabmap.db); it is kept
+and extended unless delete_db_on_start:=true.
+"""
+
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+NAMESPACE = 'rtabmap'
+RGBD_IMAGE = f'/{NAMESPACE}/rgbd_image'
+DEPTH = '/camera/stereo/depth'
+LEFT = '/camera/left/image_rect'
+LEFT_INFO = '/camera/left/camera_info'
+RIGHT = '/camera/right/image_rect'
+RIGHT_INFO = '/camera/right/camera_info'
+
+# Pairing tolerance of sync:=approximate. The cameras run at 15 Hz (66.7 ms
+# between frames): below half of that, an image never pairs with the
+# neighbouring frame's partner; far above the old 0.001 s, which dropped
+# pairs whose stamps were a millisecond apart.
+APPROXIMATE_SYNC_MAX_INTERVAL = 0.03
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument(
+            'input', default_value='depth', choices=['depth', 'stereo'],
+            description='depth: the left image and the depth image. '
+                        'stereo: the left and right images.'),
+        DeclareLaunchArgument(
+            'use_sim_time', default_value='false', choices=['true', 'false'],
+            description='true in the simulation.'),
+        DeclareLaunchArgument(
+            'sync', default_value='approximate', choices=['approximate', 'exact'],
+            description='How the images of a pair are matched. exact needs identical '
+                        'stamps (the sim has them).'),
+        DeclareLaunchArgument(
+            'delete_db_on_start', default_value='false', choices=['true', 'false'],
+            description='true: delete the database and start a new map. '
+                        'false: continue the map in it.'),
+        DeclareLaunchArgument(
+            'database_path', default_value='~/.ros/rtabmap.db',
+            description='The map database.'),
+        OpaqueFunction(function=launch_setup),
+    ])
+
+
+def sync_node(input_, parameters):
+    """Pair the input's images into RGBD_IMAGE (an rtabmap_sync node)."""
+    if input_ == 'depth':
+        # The OAK's depth is aligned to the left camera (pilsbot_depthai#4),
+        # so the left image's camera_info describes both.
+        executable = 'rgbd_sync'
+        remappings = [('rgb/image', LEFT), ('rgb/camera_info', LEFT_INFO),
+                      ('depth/image', DEPTH)]
+    else:
+        executable = 'stereo_sync'
+        remappings = [('left/image_rect', LEFT), ('left/camera_info', LEFT_INFO),
+                      ('right/image_rect', RIGHT), ('right/camera_info', RIGHT_INFO)]
+    return Node(
+        package='rtabmap_sync', executable=executable, name=executable,
+        namespace=NAMESPACE, output='screen',
+        parameters=[parameters],
+        remappings=remappings + [('rgbd_image', RGBD_IMAGE)])
+
+
+def rtabmap_node(use_sim_time, database_path, delete_db_on_start):
+    return Node(
+        package='rtabmap_slam', executable='rtabmap', name='rtabmap',
+        namespace=NAMESPACE, output='screen',
+        parameters=[{
+            'use_sim_time': use_sim_time,
+            'frame_id': 'base_footprint',
+            'map_frame_id': 'map',
+            # Set, so rtabmap takes the odometry from the controller's
+            # odom -> base_footprint transform at each pair's stamp and does
+            # not subscribe to /odom (the same odometry; rtabmap would take
+            # its yaw variance, 1000 rad^2 in acker_diff_controller.yaml, as
+            # the odometry links' heading uncertainty).
+            'odom_frame_id': 'odom',
+            'publish_tf': True,
+            'database_path': database_path,
+            # The sync node's paired images only.
+            'subscribe_rgbd': True,
+            'rgbd_cameras': 1,
+            'subscribe_depth': False,
+            'subscribe_rgb': False,
+            'subscribe_stereo': False,
+            'subscribe_scan': False,
+            'subscribe_scan_cloud': False,
+            'subscribe_odom_info': False,
+            # A ground robot: x, y and yaw only. rtabmap's own parameters
+            # are strings.
+            'Reg/Force3DoF': 'true',
+            # The occupancy grid: ground below 0.1 m, obstacles up to 2 m
+            # above base_footprint, as in costmaps.yaml. rtabmap's default,
+            # segmenting by point normals, marked the floor from some 2 m
+            # ahead as obstacles in the sim (input:=depth).
+            'Grid/NormalsSegmentation': 'false',
+            'Grid/MaxGroundHeight': '0.1',
+            'Grid/MaxObstacleHeight': '2.0',
+            # Drop points with fewer than 5 others within 0.1 m (after the
+            # 5 cm voxel filter): single stereo outliers, which the normals
+            # segmentation's clustering would drop.
+            'Grid/NoiseFilteringRadius': '0.1',
+            'Grid/NoiseFilteringMinNeighbors': '5',
+        }],
+        remappings=[('rgbd_image', RGBD_IMAGE), ('map', '/map')],
+        arguments=['-d'] if delete_db_on_start else [])
+
+
+def launch_setup(context):
+    use_sim_time = LaunchConfiguration('use_sim_time').perform(context) == 'true'
+    approximate = LaunchConfiguration('sync').perform(context) == 'approximate'
+    sync_parameters = {'use_sim_time': use_sim_time, 'approx_sync': approximate}
+    if approximate:
+        sync_parameters['approx_sync_max_interval'] = APPROXIMATE_SYNC_MAX_INTERVAL
+
+    return [
+        sync_node(LaunchConfiguration('input').perform(context), sync_parameters),
+        rtabmap_node(use_sim_time,
+                     LaunchConfiguration('database_path').perform(context),
+                     LaunchConfiguration('delete_db_on_start').perform(context) == 'true'),
+    ]

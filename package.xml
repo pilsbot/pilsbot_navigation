@@ -4,8 +4,9 @@
   <name>pilsbot_navigation</name>
   <version>0.0.0</version>
   <description>Pilsbot perception and navigation: the OAK-D point cloud (perception.launch.py,
-    cloud:=depth|stereo), the Nav2 costmap configuration and a standalone local costmap
-    (local_costmap.launch.py), for the robot and the simulation.</description>
+    cloud:=depth|stereo), mapping with rtabmap (mapping.launch.py, input:=depth|stereo), the
+    Nav2 costmap configuration and a standalone local costmap (local_costmap.launch.py), for
+    the robot and the simulation.</description>
   <maintainer email="j.hackbarth@cubegaming.de">Johannes Hackbarth</maintainer>
   <license>TODO: License declaration</license>
 
@@ -22,9 +23,13 @@
   <exec_depend>nav2_lifecycle_manager</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>rclcpp_components</exec_depend>
+  <!-- mapping.launch.py: rtabmap and its image pairing (ros-humble-rtabmap-ros). -->
+  <exec_depend>rtabmap_slam</exec_depend>
+  <exec_depend>rtabmap_sync</exec_depend>
   <exec_depend>spatio_temporal_voxel_layer</exec_depend>
   <exec_depend>stereo_image_proc</exec_depend>
 
+  <test_depend>ackermann_msgs</test_depend>
   <test_depend>ament_cmake_pytest</test_depend>
   <test_depend>ament_cmake_ros</test_depend>
   <test_depend>ament_index_python</test_depend>
@@ -39,6 +44,7 @@
   <test_depend>python3-pytest</test_depend>
   <test_depend>rclpy</test_depend>
   <test_depend>ros_gz_sim</test_depend>
+  <test_depend>rtabmap_msgs</test_depend>
   <test_depend>sensor_msgs</test_depend>
   <test_depend>sensor_msgs_py</test_depend>
   <test_depend>tf2_ros_py</test_depend>
