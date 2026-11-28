@@ -1,41 +1,33 @@
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.8)
 project(pilsbot_navigation)
 
-# Default to C99
-if(NOT CMAKE_C_STANDARD)
-  set(CMAKE_C_STANDARD 99)
-endif()
-
-# Default to C++14
-if(NOT CMAKE_CXX_STANDARD)
-  set(CMAKE_CXX_STANDARD 14)
-endif()
-
-if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  add_compile_options(-Wall -Wextra -Wpedantic)
-endif()
-
-# find dependencies
 find_package(ament_cmake REQUIRED)
-# uncomment the following section in order to fill in
-# further dependencies manually.
-# find_package(<dependency> REQUIRED)
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
-  # the following line skips the linter which checks for copyrights
-  # uncomment the line when a copyright and license is not present in all source files
-  #set(ament_cmake_copyright_FOUND TRUE)
-  # the following line skips cpplint (only works in a git repo)
-  # uncomment the line when this package is not in a git repo
-  #set(ament_cmake_cpplint_FOUND TRUE)
+  # No license is chosen for this package yet (package.xml), so there is no
+  # copyright notice to check. Remove this line once there is one.
+  set(ament_cmake_copyright_FOUND TRUE)
   ament_lint_auto_find_test_dependencies()
+
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_perception_launch test/test_perception_launch.py)
+
+  # Headless Gazebo run, one per cloud:= pipeline; it skips itself where
+  # Gazebo or pilsbot_simulation is missing. Label "gazebo":
+  # `colcon test --ctest-args -LE gazebo` leaves it out.
+  find_package(ament_cmake_ros REQUIRED)
+  find_package(launch_testing_ament_cmake REQUIRED)
+  # RUNNER picks a free ROS_DOMAIN_ID. It goes before LABELS, which would
+  # swallow it (add_launch_test does not know RUNNER).
+  add_launch_test(test/test_frame.launch.py
+    RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
+    TIMEOUT 1200
+    LABELS "launch_test;gazebo")
 endif()
 
-ament_package()
-
-install(DIRECTORY
-  launch
-  config
+install(DIRECTORY launch config
   DESTINATION share/${PROJECT_NAME}/
 )
+
+ament_package()

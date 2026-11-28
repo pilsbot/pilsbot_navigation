@@ -1,0 +1,55 @@
+<?xml version="1.0" ?>
+<!-- Target of the point cloud frame test (test/test_frame.launch.py).
+
+     The model's origin is the bottom centre of its front face, which faces
+     -x. The front face is an L in the plane x = 0:
+     - "low": y in [-0.8, 0.8], z in [0, 0.5];
+     - "tower": on top of the left half (+y), y in [0, 0.8], z in [0.5, 1.0].
+     The face is centred, so the stereo cloud, which has no points near the
+     left image border, still covers it. The tower on one side only makes a
+     mirrored (y) or upside-down (z) cloud show.
+
+     The random grey texture gives stereo matching something to match: a
+     plain colour gives no disparity (pilsbot/pilsbot_simulation#4). It is
+     128 x 128 uniform random grey levels (numpy default_rng(0)). -->
+<sdf version="1.8">
+  <model name="frame_test_target">
+    <static>true</static>
+    <link name="low">
+      <pose>0.2 0 0.25 0 0 0</pose>
+      <collision name="collision">
+        <geometry><box><size>0.4 1.6 0.5</size></box></geometry>
+      </collision>
+      <visual name="visual">
+        <geometry><box><size>0.4 1.6 0.5</size></box></geometry>
+        <material>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <pbr><metal>
+            <albedo_map>model://frame_test_target/materials/textures/noise.png</albedo_map>
+            <roughness>1.0</roughness>
+            <metalness>0.0</metalness>
+          </metal></pbr>
+        </material>
+      </visual>
+    </link>
+    <link name="tower">
+      <pose>0.2 0.4 0.75 0 0 0</pose>
+      <collision name="collision">
+        <geometry><box><size>0.4 0.8 0.5</size></box></geometry>
+      </collision>
+      <visual name="visual">
+        <geometry><box><size>0.4 0.8 0.5</size></box></geometry>
+        <material>
+          <ambient>1 1 1 1</ambient>
+          <diffuse>1 1 1 1</diffuse>
+          <pbr><metal>
+            <albedo_map>model://frame_test_target/materials/textures/noise.png</albedo_map>
+            <roughness>1.0</roughness>
+            <metalness>0.0</metalness>
+          </metal></pbr>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>

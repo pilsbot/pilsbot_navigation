@@ -10,7 +10,24 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <exec_depend>spatio_temporal_voxel_layer</exec_depend>
-  
+
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>ament_cmake_ros</test_depend>
+  <test_depend>ament_index_python</test_depend>
+  <test_depend>ament_lint_auto</test_depend>
+  <test_depend>ament_lint_common</test_depend>
+  <test_depend>launch</test_depend>
+  <test_depend>launch_ros</test_depend>
+  <test_depend>launch_testing_ament_cmake</test_depend>
+  <test_depend>pilsbot_simulation</test_depend>
+  <test_depend>python3-numpy</test_depend>
+  <test_depend>python3-pytest</test_depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>ros_gz_sim</test_depend>
+  <test_depend>sensor_msgs</test_depend>
+  <test_depend>sensor_msgs_py</test_depend>
+  <test_depend>tf2_ros_py</test_depend>
+
   <export>
     <build_type>ament_cmake</build_type>
   </export>
