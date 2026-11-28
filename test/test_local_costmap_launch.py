@@ -85,7 +85,7 @@ def test_the_lifecycle_manager_starts_the_costmap():
 
 def test_the_lifecycle_manager_does_not_wait_for_a_bond():
     # The costmap node creates no bond (nav2_costmap_2d 1.1); with a bond
-    # timeout the manager would give up on it after activating it.
+    # timeout the manager aborts the bringup after activating it.
     assert parameters(LIFECYCLE_MANAGER)['bond_timeout'] == 0.0
 
 
@@ -103,4 +103,3 @@ def test_use_sim_time_reaches_both_nodes(key):
 def test_an_unknown_use_sim_time_value_fails_the_launch(value):
     with pytest.raises(RuntimeError, match='"use_sim_time"'):
         expand(use_sim_time=value)
-

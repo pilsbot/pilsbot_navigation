@@ -7,8 +7,9 @@
 # elsewhere (the ground in front of the box included), and leave the space
 # between the robot and the box free.
 #
-# The robot stands still at the origin, so odom, the costmap's global frame,
-# is the world frame.
+# The grid is in odom, whose origin is the front pivot's start position, one
+# wheelbase ahead of base_footprint (ADR 0002). The test takes the cells into
+# base_footprint with tf, so the box's position is relative to the robot.
 #
 # Needs Gazebo Fortress (ign), ros_gz, gz_ros2_control and pilsbot_simulation,
 # and takes a few minutes. It is skipped where they are missing, or with
@@ -30,6 +31,8 @@ import numpy as np
 import pytest
 import rclpy
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.time import Time
+import tf2_ros
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sim_test_support import gazebo_unavailable, launch_file, NothingLeftBehind, \
@@ -37,6 +40,7 @@ from sim_test_support import gazebo_unavailable, launch_file, NothingLeftBehind,
 
 BOX = Path(__file__).resolve().parent / 'models' / 'costmap_test_box' / 'model.sdf'
 
+# Positions are in base_footprint (the robot stands at the world's origin).
 # The box (model.sdf), spawned with its front face at x = BOX_X: it fills
 # x in [BOX_X, BOX_X + 0.4], y in [-0.4, 0.4]. The OAK (some 0.82 m ahead of
 # base_footprint) sees the floor from about x = 1.5 on, so the floor in front
@@ -47,8 +51,8 @@ BOX_OUTLINE = (BOX_X, BOX_X + 0.4, -0.4, 0.4)  # x0, x1, y0, y1
 # depth cloud of the face is exact in the sim.
 MARGIN = 0.1
 # Rows across the face, clear of its edges, each with a lethal cell near the
-# face.
-FACE_ROWS = (-0.3, 0.3)
+# face: a cell apart, y = -0.3, -0.25, ... 0.3.
+FACE_ROWS = np.linspace(-0.3, 0.3, 13)
 # Between the robot (its footprint ends at x = 0.83) and the box, out of the
 # inflation radius (0.55 m) around the face: free (cost 0).
 FREE = (1.0, BOX_X - 0.55 - 0.05, -0.4, 0.4)
@@ -87,40 +91,51 @@ def generate_test_description():
     ])
 
 
-class Grid:
-    """An OccupancyGrid as cell values and the cells' centres in its frame."""
+def yaw_of(q):
+    return np.arctan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
 
-    def __init__(self, message):
+
+class Grid:
+    """An OccupancyGrid's cell values and its cells' centres in base_footprint."""
+
+    def __init__(self, message, robot):
+        """robot: the transform odom (the grid's frame) -> base_footprint."""
         info = message.info
         self.frame = message.header.frame_id
+        self.resolution = info.resolution
         self.values = np.array(message.data, dtype=np.int16).reshape(info.height, info.width)
-        resolution = info.resolution
         origin = info.origin.position
-        self.x = origin.x + (np.arange(info.width) + 0.5) * resolution
-        self.y = origin.y + (np.arange(info.height) + 0.5) * resolution
+        x, y = np.meshgrid(origin.x + (np.arange(info.width) + 0.5) * info.resolution,
+                           origin.y + (np.arange(info.height) + 0.5) * info.resolution)
+        t = robot.transform.translation
+        yaw = yaw_of(robot.transform.rotation)
+        dx, dy = x - t.x, y - t.y
+        self.x = np.cos(yaw) * dx + np.sin(yaw) * dy
+        self.y = -np.sin(yaw) * dx + np.cos(yaw) * dy
+        self.robot = (t.x, t.y, yaw)
 
     def region(self, x0, x1, y0, y1):
         """Mask of the cells whose centre is in the rectangle."""
-        xs = (self.x >= x0) & (self.x <= x1)
-        ys = (self.y >= y0) & (self.y <= y1)
-        return ys[:, np.newaxis] & xs[np.newaxis, :]
+        return (self.x >= x0) & (self.x <= x1) & (self.y >= y0) & (self.y <= y1)
 
     def lethal_cells(self):
-        rows, columns = np.nonzero(self.values == LETHAL)
-        return np.column_stack([self.x[columns], self.y[rows]])
+        lethal = self.values == LETHAL
+        return np.column_stack([self.x[lethal], self.y[lethal]])
 
     def face_rows_marked(self):
         """Per row across the face: whether a cell near the face is lethal."""
-        near_face = (self.x >= BOX_X - MARGIN) & (self.x <= BOX_X + MARGIN)
-        rows = (self.y >= FACE_ROWS[0]) & (self.y <= FACE_ROWS[1])
-        return (self.values[rows][:, near_face] == LETHAL).any(axis=1)
+        lethal_near_face = (self.values == LETHAL) & (np.abs(self.x - BOX_X) <= MARGIN)
+        return np.array([
+            (lethal_near_face & (np.abs(self.y - row) <= 0.6 * self.resolution)).any()
+            for row in FACE_ROWS])
 
 
 def describe(grid):
+    robot = 'base_footprint at ({:+.3f}, {:+.3f}, yaw {:+.3f}) in '.format(*grid.robot)
     lethal = grid.lethal_cells()
     if len(lethal) == 0:
-        return f'frame {grid.frame}: no lethal cells'
-    return (f'frame {grid.frame}: {len(lethal)} lethal cells in x '
+        return f'{robot}{grid.frame}: no lethal cells'
+    return (f'{robot}{grid.frame}: {len(lethal)} lethal cells (base_footprint) in x '
             f'[{lethal[:, 0].min():+.2f}, {lethal[:, 0].max():+.2f}], y '
             f'[{lethal[:, 1].min():+.2f}, {lethal[:, 1].max():+.2f}]')
 
@@ -132,6 +147,8 @@ class TestCostmap(unittest.TestCase):
     def setUpClass(cls):
         rclpy.init()
         cls.node = rclpy.create_node('costmap_test')
+        cls.tf_buffer = tf2_ros.Buffer()
+        cls.tf_listener = tf2_ros.TransformListener(cls.tf_buffer, cls.node)
         cls.grids = []
         # The costmap publishes its grid latched (transient local, reliable).
         cls.subscription = cls.node.create_subscription(
@@ -155,8 +172,16 @@ class TestCostmap(unittest.TestCase):
         while time.monotonic() < deadline:
             rclpy.spin_once(self.node, timeout_sec=0.1)
             while self.grids:
+                message = self.grids.pop(0)
                 type(self).received += 1
-                type(self).grid = Grid(self.grids.pop(0))
+                try:
+                    # The robot stands still: the latest transform will do.
+                    robot = self.tf_buffer.lookup_transform(
+                        message.header.frame_id, 'base_footprint', Time())
+                except tf2_ros.TransformException as error:
+                    self.node.get_logger().info(f'grid skipped: {error}')
+                    continue
+                type(self).grid = Grid(message, robot)
                 if self.grid.face_rows_marked().all():
                     return
 
@@ -172,7 +197,8 @@ class TestCostmap(unittest.TestCase):
 
         self.assertTrue(
             marked.all(),
-            f'{marked.sum()} of {len(marked)} rows across the face (y {FACE_ROWS}) have a '
+            f'{marked.sum()} of {len(marked)} rows across the face (y '
+            f'{FACE_ROWS[0]:+.2f} to {FACE_ROWS[-1]:+.2f}) have a '
             f'lethal cell within {MARGIN} m of x = {BOX_X} after {self.received} grids; '
             f'{describe(grid)}')
 

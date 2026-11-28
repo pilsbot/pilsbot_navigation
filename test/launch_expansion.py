@@ -39,4 +39,6 @@ def merged_parameters(context, parameters):
     merged = {}
     for entry in evaluate_parameters(context, parameters or []):
         merged.update(entry)
-    return merged
+    # launch_ros makes lists tuples; the YAML they come from has lists.
+    return {name: list(value) if isinstance(value, tuple) else value
+            for name, value in merged.items()}
