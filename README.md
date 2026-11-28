@@ -2,8 +2,8 @@
 
 Perception and navigation for Pilsbot: the OAK-D's point cloud, mapping
 with rtabmap, the Nav2 costmap configuration (`config/costmaps.yaml`) and a
-standalone local costmap. The same launch files run on the robot and in the simulation
-(`pilsbot_simulation`).
+standalone local costmap. The same launch files run on the robot and in the
+simulation (`pilsbot_simulation`).
 
 ## Point cloud: `perception.launch.py`
 
@@ -50,9 +50,11 @@ pipeline runs on real data:
 
 `mjpeg_node` publishes the left and right images as JPEG only
 (`/camera/{left,right}/image_rect/compressed`; its `enable_raw_decode` is
-for the colour image). The pipelines read raw images, so for
-`cloud:=stereo` decode them first with image_transport's `republish`, one per
-camera, onto the topic the pipeline reads:
+for the colour image). The pipelines read raw images, so decode the ones a
+pipeline reads first with image_transport's `republish`, one per camera,
+onto the topic the pipeline reads: both for `cloud:=stereo`, none for
+`cloud:=depth` (it reads only the depth image), and for `mapping.launch.py`
+the left one with `input:=depth`, both with `input:=stereo`.
 
 ```bash
 ros2 run image_transport republish compressed raw --ros-args \
@@ -107,9 +109,11 @@ controller's `odom` -> `base_footprint` the frames are `map` -> `odom` ->
   `/rtabmap/cloud_map`, ...). No viewer is started: Foxglove, or
   `rtabmap-databaseViewer ~/.ros/rtabmap.db` afterwards.
 
-On the robot the inputs need the same as `perception.launch.py`'s:
-`camera_info` from `mjpeg_node` and, for `input:=stereo`, the JPEG images
-decoded with `republish` (see above).
+On the robot, `mjpeg_node` needs to publish `camera_info` and, for
+`input:=depth`, the depth image (see above). The JPEG images need decoding
+with `republish` (see above): **both inputs read the left image raw**, so
+`input:=depth` needs the left camera's `republish`, `input:=stereo` both.
+Without it, the sync node gets no left image and rtabmap builds no map.
 
 ## Costmaps: `config/costmaps.yaml`
 
