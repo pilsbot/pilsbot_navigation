@@ -83,6 +83,8 @@ def test_depth_is_the_default():
 
 
 def test_depth_runs_depth_image_proc_on_the_depth_image():
+    # camera_info needs its own rule: image_transport derives it from the
+    # image topic before remapping (/camera/camera_info without the rule).
     assert remappings(DEPTH, cloud='depth') == {
         'image_rect': '/camera/stereo/depth',
         'camera_info': '/camera/stereo/camera_info',

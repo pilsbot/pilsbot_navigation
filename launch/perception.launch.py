@@ -50,6 +50,9 @@ def depth_nodes(parameters):
         package='depth_image_proc', plugin='depth_image_proc::PointCloudXyzNode',
         name='point_cloud_xyz', namespace='camera',
         parameters=[parameters],
+        # Keep the camera_info rule. image_transport 3.1 (Humble) takes the
+        # info topic from the image topic before remapping, so without it
+        # the node listens on /camera/camera_info, not DEPTH_INFO.
         remappings=[('image_rect', DEPTH), ('camera_info', DEPTH_INFO), ('points', CLOUD)])]
 
 

@@ -97,7 +97,10 @@ class NothingLeftBehind:
         stop_processes(processes_in_partition())
 
     def test_the_launch_stopped_all_its_processes(self):
-        # A few seconds' grace for anything a launched process forked.
+        # launch_testing ends the run with a signal to the launch's processes
+        # only, as systemd or `kill <pid>` would, not to the process group.
+        # The gz server must stop with them (sim.launch.py execs it). A few
+        # seconds' grace for anything a launched process forked.
         deadline = time.monotonic() + 5.0
         while processes_in_partition() and time.monotonic() < deadline:
             time.sleep(0.2)

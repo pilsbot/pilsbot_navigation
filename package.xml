@@ -11,8 +11,8 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <exec_depend>depth_image_proc</exec_depend>
-  <!-- stereo_image_proc's rectification and debayering nodes, for camera
-       sources without rectified images. -->
+  <!-- image_proc's rectify/debayer nodes, for camera sources without
+       rectified images (not used by perception.launch.py yet). -->
   <exec_depend>image_proc</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
