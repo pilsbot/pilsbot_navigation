@@ -136,7 +136,9 @@ class TestFrame(unittest.TestCase):
         cls.subscription = cls.node.create_subscription(
             PointCloud2, '/camera/points', cls.clouds.append, qos_profile_sensor_data)
         cls.frames = set()
+        cls.received = 0
         cls.points = []  # per cloud that sees the target, in base_footprint
+        cls.collected = False
 
     @classmethod
     def tearDownClass(cls):
@@ -160,11 +162,14 @@ class TestFrame(unittest.TestCase):
 
     def collect(self):
         """Wait for CLOUDS clouds that see the target (it may spawn after the robot)."""
+        # Once per run: the tests after a failed wait fail at once.
+        type(self).collected = True
         deadline = time.monotonic() + CLOUD_TIMEOUT
         while len(self.points) < CLOUDS and time.monotonic() < deadline:
             rclpy.spin_once(self.node, timeout_sec=0.1)
             while self.clouds:
                 cloud = self.clouds.pop(0)
+                type(self).received += 1
                 self.frames.add(cloud.header.frame_id)
                 try:
                     points = self.counted(self.in_base_footprint(cloud))
@@ -175,12 +180,13 @@ class TestFrame(unittest.TestCase):
                     self.points.append(points)
 
     def face_points(self):
-        if len(self.points) < CLOUDS:
+        if not self.collected:
             self.collect()
         self.assertGreaterEqual(
             len(self.points), CLOUDS,
             f'fewer than {CLOUDS} clouds with {MIN_POINTS} points above the ground within '
-            f'{CLOUD_TIMEOUT} s (frames seen: {sorted(self.frames)})')
+            f'{CLOUD_TIMEOUT} s ({self.received} clouds received, frames: '
+            f'{sorted(self.frames)})')
         return np.vstack(self.points)
 
     def test_1_the_cloud_is_in_the_left_cameras_optical_frame(self, cloud):
