@@ -4,7 +4,8 @@
   <name>pilsbot_navigation</name>
   <version>0.0.0</version>
   <description>Pilsbot perception and navigation: the OAK-D point cloud (perception.launch.py,
-    cloud:=depth|stereo) and the Nav2 costmap configuration, for the robot and the simulation.</description>
+    cloud:=depth|stereo), the Nav2 costmap configuration and a standalone local costmap
+    (local_costmap.launch.py), for the robot and the simulation.</description>
   <maintainer email="j.hackbarth@cubegaming.de">Johannes Hackbarth</maintainer>
   <license>TODO: License declaration</license>
 
@@ -16,6 +17,10 @@
   <exec_depend>image_proc</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <!-- local_costmap.launch.py: the standalone costmap and its lifecycle manager. -->
+  <exec_depend>nav2_costmap_2d</exec_depend>
+  <exec_depend>nav2_lifecycle_manager</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
   <exec_depend>rclcpp_components</exec_depend>
   <exec_depend>spatio_temporal_voxel_layer</exec_depend>
   <exec_depend>stereo_image_proc</exec_depend>
@@ -26,6 +31,9 @@
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
   <test_depend>launch_testing_ament_cmake</test_depend>
+  <test_depend>nav_msgs</test_depend>
+  <!-- Its robot profile, for the footprint test. -->
+  <test_depend>pilsbot_description</test_depend>
   <test_depend>pilsbot_simulation</test_depend>
   <test_depend>python3-numpy</test_depend>
   <test_depend>python3-pytest</test_depend>

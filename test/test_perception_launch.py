@@ -1,14 +1,14 @@
 # What perception.launch.py starts. The launch description is expanded
 # without starting anything.
-import importlib.util
 from pathlib import Path
+import sys
 
-from launch import LaunchContext
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
-from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
 from launch_ros.actions import ComposableNodeContainer
-from launch_ros.utilities import evaluate_parameters
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from launch_expansion import evaluate, expand as expand_launch_file, \
+    merged_parameters  # noqa: E402, I100
 
 PACKAGE = Path(__file__).resolve().parents[1]
 LAUNCH_FILE = PACKAGE / 'launch' / 'perception.launch.py'
@@ -20,28 +20,7 @@ STEREO_CLOUD = 'stereo_image_proc::PointCloudNode'
 
 
 def expand(**arguments):
-    """Declare the arguments and run the OpaqueFunctions, like `ros2 launch` does."""
-    spec = importlib.util.spec_from_file_location('perception_launch', LAUNCH_FILE)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    context = LaunchContext()
-    context.launch_configurations.update(arguments)
-    pending = list(module.generate_launch_description().entities)
-    actions = []
-    while pending:
-        entity = pending.pop(0)
-        if isinstance(entity, DeclareLaunchArgument):
-            entity.visit(context)  # applies the default and checks the choices
-        elif isinstance(entity, OpaqueFunction):
-            pending[:0] = entity.visit(context) or []
-        else:
-            actions.append(entity)
-    return context, actions
-
-
-def evaluate(context, substitutions):
-    return perform_substitutions(context, normalize_to_list_of_substitutions(substitutions))
+    return expand_launch_file(LAUNCH_FILE, **arguments)
 
 
 def container(**arguments):
@@ -61,10 +40,7 @@ def composable_nodes(**arguments):
         assert plugin not in loaded
         remappings = {evaluate(context, source): evaluate(context, target)
                       for source, target in description.remappings or []}
-        parameters = {}
-        for entry in evaluate_parameters(context, description.parameters or []):
-            parameters.update(entry)
-        loaded[plugin] = (remappings, parameters)
+        loaded[plugin] = (remappings, merged_parameters(context, description.parameters))
     return loaded
 
 
@@ -164,11 +140,8 @@ def test_use_sim_time_reaches_every_node_and_the_container(cloud):
     for _, node_parameters in composable_nodes(cloud=cloud, use_sim_time='true').values():
         assert node_parameters['use_sim_time'] is True
     context, found = container(cloud=cloud, use_sim_time='true')
-    merged = {}
     # Node._Node__parameters: no public accessor in Humble's launch_ros.
-    for entry in evaluate_parameters(context, found._Node__parameters):
-        merged.update(entry)
-    assert merged['use_sim_time'] is True
+    assert merged_parameters(context, found._Node__parameters)['use_sim_time'] is True
 
 
 @pytest.mark.parametrize('value', ['', 'True', 'yes'])

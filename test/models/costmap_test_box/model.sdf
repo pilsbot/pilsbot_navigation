@@ -1,0 +1,25 @@
+<?xml version="1.0" ?>
+<!-- Obstacle of the costmap test (test/test_costmap.launch.py).
+
+     A box 0.4 m deep (x), 0.8 m wide (y) and 0.5 m high. The model's origin
+     is the bottom centre of its front face, which faces -x: the box fills
+     x in [0, 0.4], y in [-0.4, 0.4], z in [0, 0.5]. The depth camera needs
+     no texture, so it is plain grey. -->
+<sdf version="1.8">
+  <model name="costmap_test_box">
+    <static>true</static>
+    <link name="box">
+      <pose>0.2 0 0.25 0 0 0</pose>
+      <collision name="collision">
+        <geometry><box><size>0.4 0.8 0.5</size></box></geometry>
+      </collision>
+      <visual name="visual">
+        <geometry><box><size>0.4 0.8 0.5</size></box></geometry>
+        <material>
+          <ambient>0.5 0.5 0.5 1</ambient>
+          <diffuse>0.5 0.5 0.5 1</diffuse>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>
