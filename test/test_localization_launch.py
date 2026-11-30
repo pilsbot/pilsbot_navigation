@@ -22,6 +22,9 @@ EKF = ('robot_localization', 'ekf_node')
 NAVSAT = ('robot_localization', 'navsat_transform_node')
 HEADING_INITIALISER = ('pilsbot_navigation', 'heading_initialiser.py')
 FIRST_FIX_DATUM = ('pilsbot_navigation', 'first_fix_datum.py')
+GNSS_GUARD = ('pilsbot_navigation', 'gnss_odometry_guard.py')
+# navsat_transform's GNSS positions before the guard.
+UNGUARDED = '/navsat_transform/odometry/gps'
 
 # robot_localization's state vector.
 X, Y, Z, ROLL, PITCH, YAW, VX, VY, VZ, VROLL, VPITCH, VYAW, AX, AY, AZ = range(15)
@@ -90,7 +93,7 @@ def test_rtabmap_is_the_default_backend_and_not_implemented_yet():
 
 
 def test_the_ekf_backend_runs_one_ekf_navsat_transform_and_the_heading_initialiser():
-    assert set(nodes(backend='ekf')) == {EKF, NAVSAT, HEADING_INITIALISER}
+    assert set(nodes(backend='ekf')) == {EKF, NAVSAT, GNSS_GUARD, HEADING_INITIALISER}
 
 
 @pytest.mark.parametrize('value', ['', 'EKF', 'ukf'])
@@ -237,13 +240,25 @@ def test_navsat_transform_flattens_and_publishes_the_filtered_position():
     assert parameters['frequency'] == 30.0
 
 
-def test_navsat_transform_reads_fix_and_the_ekf_and_feeds_the_ekf():
+def test_navsat_transform_reads_fix_and_the_ekf_and_feeds_the_guard():
     assert navsat().remappings == {
         'gps/fix': '/fix',
         'odometry/filtered': '/odometry/global',
-        'odometry/gps': '/odometry/gps',
+        'odometry/gps': UNGUARDED,
         'gps/filtered': '/gps/filtered',
     }
+
+
+@pytest.mark.parametrize('arguments', [{}, {'start_heading': '90'}, {'datum': 'first_fix'}])
+def test_the_gnss_guard_passes_navsats_positions_on_to_the_ekf(arguments):
+    # navsat_transform publishes (0, 0) for a fix it cannot place (no
+    # map -> base_footprint at the fix's stamp, e.g. before the controller
+    # runs); the guard drops those.
+    node = nodes(**arguments)[GNSS_GUARD]
+
+    assert node.name == 'gnss_odometry_guard'
+    assert node.remappings == {'odometry/gps_unchecked': UNGUARDED,
+                               'odometry/gps': '/odometry/gps'}
 
 
 # --- Sites and datum:=first_fix --------------------------------------------------

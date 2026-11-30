@@ -19,6 +19,8 @@ from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pilsbot_navigation.first_fix_datum import FirstFixDatum  # noqa: E402, I100
+from pilsbot_navigation.gnss_odometry_guard import GnssOdometryGuard, \
+    is_unplaced  # noqa: E402
 from pilsbot_navigation.heading_initialiser import HeadingInitialiser  # noqa: E402
 
 LEVER = 0.3  # gps ahead of base_footprint (URDF placeholder)
@@ -296,3 +298,49 @@ def test_the_datum_waits_for_navsat_transforms_service(ros):
     # The first fix, not the newest.
     assert [(r.geo_pose.position.latitude, r.geo_pose.position.longitude)
             for r in navsat.requests] == [(53.1, 8.8)]
+
+
+# --- gnss_odometry_guard ---------------------------------------------------------------
+
+def gnss_odometry(x, y, z=0.0):
+    message = Odometry()
+    message.header.frame_id = 'map'
+    message.child_frame_id = 'base_footprint'
+    message.pose.pose.position.x = x
+    message.pose.pose.position.y = y
+    message.pose.pose.position.z = z
+    message.pose.pose.orientation.w = 1.0
+    return message
+
+
+def test_navsats_fallback_pose_is_recognised():
+    # robot_localization 3.5.5, NavSatTransform::getRobotOriginWorldPose:
+    # without map -> base_footprint at the fix's stamp the robot's pose
+    # stays the identity.
+    assert is_unplaced(gnss_odometry(0.0, 0.0))
+    assert not is_unplaced(gnss_odometry(0.0, 0.0, 0.1))
+    assert not is_unplaced(gnss_odometry(-13.2, -20.0))
+    assert not is_unplaced(gnss_odometry(0.001, 0.0))
+    rotated = gnss_odometry(0.0, 0.0)
+    rotated.pose.pose.orientation.z, rotated.pose.pose.orientation.w = 1.0, 0.0
+    assert not is_unplaced(rotated)
+
+
+def test_the_guard_drops_unplaced_fixes_and_passes_the_rest(ros):
+    context, executor, namespace = ros
+    test = rclpy.create_node('guard_test', namespace=namespace, context=context)
+    executor.add_node(test)
+    executor.add_node(GnssOdometryGuard(namespace=namespace, context=context))
+    unchecked = test.create_publisher(Odometry, 'odometry/gps_unchecked', 10)
+    passed = []
+    test.create_subscription(Odometry, 'odometry/gps', passed.append, 10)
+    spin_for(executor, 0.5)
+
+    for x, y in [(0.0, 0.0), (0.0, 0.0), (-13.1, -19.6), (0.0, 0.0), (-13.0, -19.4)]:
+        unchecked.publish(gnss_odometry(x, y))
+        spin_for(executor, 0.05)
+    spin_until(executor, lambda: len(passed) >= 2, 2.0)
+    spin_for(executor, 0.2)
+
+    assert [(m.pose.pose.position.x, m.pose.pose.position.y) for m in passed] == \
+        [(-13.1, -19.6), (-13.0, -19.4)]
