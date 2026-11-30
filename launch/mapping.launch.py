@@ -55,6 +55,15 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'database_path', default_value='~/.ros/rtabmap.db',
             description='The map database.'),
+        # SPIKE pilsbot/pilsbot_simulation#19
+        DeclareLaunchArgument(
+            'gps', default_value='false', choices=['true', 'false'],
+            description='SPIKE: /fix as GPS prior in the graph optimisation.'),
+        DeclareLaunchArgument(
+            'map_frame', default_value='map', description='SPIKE: rtabmap\'s map frame.'),
+        DeclareLaunchArgument(
+            'optimizer', default_value='2', choices=['1', '2'],
+            description='SPIKE: Optimizer/Strategy, 1 g2o, 2 GTSAM.'),
         OpaqueFunction(function=launch_setup),
     ])
 
@@ -78,14 +87,15 @@ def sync_node(input_, parameters):
         remappings=remappings + [('rgbd_image', RGBD_IMAGE)])
 
 
-def rtabmap_node(use_sim_time, database_path, delete_db_on_start):
+def rtabmap_node(use_sim_time, database_path, delete_db_on_start, gps=False, map_frame='map',
+                 optimizer='2'):
     return Node(
         package='rtabmap_slam', executable='rtabmap', name='rtabmap',
         namespace=NAMESPACE, output='screen',
         parameters=[{
             'use_sim_time': use_sim_time,
             'frame_id': 'base_footprint',
-            'map_frame_id': 'map',
+            'map_frame_id': map_frame,
             # Set, so rtabmap takes the odometry from the controller's
             # odom -> base_footprint transform at each pair's stamp and does
             # not subscribe to /odom (the same odometry; rtabmap would take
@@ -118,9 +128,14 @@ def rtabmap_node(use_sim_time, database_path, delete_db_on_start):
             # segmentation's clustering would drop.
             'Grid/NoiseFilteringRadius': '0.1',
             'Grid/NoiseFilteringMinNeighbors': '5',
+            # SPIKE: GPS priors (rtabmap subscribes gps/fix always; it stores the fix
+            # with each node and, with priors not ignored, adds them to the graph).
+            'Optimizer/PriorsIgnored': 'false' if gps else 'true',
+            'Optimizer/Strategy': optimizer,
         }],
-        remappings=[('rgbd_image', RGBD_IMAGE), ('map', '/map')],
-        arguments=['-d'] if delete_db_on_start else [])
+        remappings=[('rgbd_image', RGBD_IMAGE), ('map', '/map')]
+        + ([('gps/fix', '/fix')] if gps else []),
+        arguments=(['-d'] if delete_db_on_start else []) + ['--uinfo'])
 
 
 def launch_setup(context):
@@ -134,5 +149,8 @@ def launch_setup(context):
         sync_node(LaunchConfiguration('input').perform(context), sync_parameters),
         rtabmap_node(use_sim_time,
                      LaunchConfiguration('database_path').perform(context),
-                     LaunchConfiguration('delete_db_on_start').perform(context) == 'true'),
+                     LaunchConfiguration('delete_db_on_start').perform(context) == 'true',
+                     LaunchConfiguration('gps').perform(context) == 'true',
+                     LaunchConfiguration('map_frame').perform(context),
+                     LaunchConfiguration('optimizer').perform(context)),
     ]
