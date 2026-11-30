@@ -42,6 +42,9 @@ ekf_filter_node:
                    false, false, false]
     odom0_differential: false
     odom0_relative: false
+    # Queue sizes 20 (odom), 50 (IMU, 100 Hz), 5 (GNSS): the spike's EKF
+    # (pilsbot_simulation spike/m3, spike_evidence_m3/replay/replay.launch.py);
+    # the default is 1.
     odom0_queue_size: 20
 
     # The IMU (BNO085, game rotation vector): its yaw rate only. Its yaw is
@@ -58,7 +61,7 @@ ekf_filter_node:
     imu0_differential: false
     imu0_relative: false
     imu0_remove_gravitational_acceleration: false
-    imu0_queue_size: 50
+    imu0_queue_size: 50  # spike, see odom0_queue_size
 
     # GNSS positions in map from navsat_transform_node: x and y.
     odom1: /odometry/gps
@@ -69,7 +72,7 @@ ekf_filter_node:
                    false, false, false]
     odom1_differential: false
     odom1_relative: false
-    odom1_queue_size: 5
+    odom1_queue_size: 5  # spike, see odom0_queue_size
 
     # robot_localization's sample values, except x and y 0.01 (the GNSS
     # decides the position), yaw 1e-3 (1e-2 let the GNSS noise turn even a
@@ -117,6 +120,7 @@ ekf_filter_node:
 
 navsat_transform:
   ros__parameters:
+    # 30 Hz (default 10), the EKF's rate: agreed after the spike (#8).
     frequency: 30.0
     delay: 0.0
     # The datum (site origin) is given, not taken from the first fix and an
