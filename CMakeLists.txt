@@ -61,13 +61,14 @@ install(DIRECTORY launch config
   DESTINATION share/${PROJECT_NAME}/
 )
 
-# localization.launch.py's own nodes: the heading initialiser and
-# first_fix_datum (Python package pilsbot_navigation, scripts as
-# executables).
+# localization.launch.py's own nodes: the heading initialiser,
+# first_fix_datum and the GNSS guard (Python package pilsbot_navigation,
+# scripts as executables).
 ament_python_install_package(${PROJECT_NAME})
 install(PROGRAMS
   scripts/heading_initialiser.py
   scripts/first_fix_datum.py
+  scripts/gnss_odometry_guard.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

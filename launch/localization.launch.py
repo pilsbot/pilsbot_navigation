@@ -8,7 +8,8 @@ controller keeps odom -> base_footprint.
 backend:=ekf: one robot_localization EKF in map (ekf_filter_node, output
 /odometry/global) fuses /odom (forward speed, lateral speed 0, yaw rate),
 the IMU's yaw rate (/imu/data) and GNSS positions (/fix through
-navsat_transform_node's /odometry/gps); config/localization.yaml has the
+navsat_transform_node and gnss_odometry_guard, /odometry/gps);
+config/localization.yaml has the
 parameters and their sources. navsat_transform_node (navsat_transform)
 serves /fromLL and /toLL and publishes /gps/filtered. Without
 start_heading, the heading initialiser finds the start heading from the
@@ -44,6 +45,8 @@ START_HEADING_VARIANCE = math.radians(5.0) ** 2
 
 # navsat_transform_node's IMU input with datum:=first_fix: no topic.
 UNUSED_IMU = '/navsat_transform/unused_imu'
+# navsat_transform_node's GNSS positions in map, before gnss_odometry_guard.
+UNGUARDED_GNSS = '/navsat_transform/odometry/gps'
 
 
 def generate_launch_description():
@@ -138,7 +141,7 @@ def ekf_node(use_sim_time, heading):
 def navsat_node(use_sim_time, origin):
     parameters = node_parameters('navsat_transform')
     remappings = [('gps/fix', '/fix'), ('odometry/filtered', '/odometry/global'),
-                  ('odometry/gps', '/odometry/gps'), ('gps/filtered', '/gps/filtered')]
+                  ('odometry/gps', UNGUARDED_GNSS), ('gps/filtered', '/gps/filtered')]
     if origin is None:
         # first_fix_datum hands over the datum through /datum. Until then
         # navsat_transform must not compute a transform of its own: it would
@@ -154,6 +157,16 @@ def navsat_node(use_sim_time, origin):
         name='navsat_transform', output='screen',
         parameters=[parameters, {'use_sim_time': use_sim_time}],
         remappings=remappings)
+
+
+def gnss_odometry_guard_node(use_sim_time):
+    # Drops the (0, 0) positions navsat_transform publishes for fixes it
+    # cannot place (no map -> base_footprint yet), before the EKF fuses them.
+    return Node(
+        package='pilsbot_navigation', executable='gnss_odometry_guard.py',
+        name='gnss_odometry_guard', output='screen',
+        parameters=[{'use_sim_time': use_sim_time}],
+        remappings=[('odometry/gps_unchecked', UNGUARDED_GNSS), ('odometry/gps', '/odometry/gps')])
 
 
 def heading_initialiser_node(use_sim_time):
@@ -184,7 +197,8 @@ def launch_setup(context):
     first_fix = LaunchConfiguration('datum').perform(context) == 'first_fix'
     origin = None if first_fix else site_origin(LaunchConfiguration('site').perform(context))
 
-    nodes = [ekf_node(use_sim_time, heading), navsat_node(use_sim_time, origin)]
+    nodes = [ekf_node(use_sim_time, heading), navsat_node(use_sim_time, origin),
+             gnss_odometry_guard_node(use_sim_time)]
     if heading is None:
         nodes.append(heading_initialiser_node(use_sim_time))
     if first_fix:
