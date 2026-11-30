@@ -3,8 +3,8 @@
 # pilsbot_simulation's sim.launch.py in citysim_block without cameras, with
 # a fixed GNSS/IMU error seed, and localization.launch.py backend:=ekf.
 # The robot drives straight routes (turns run away:
-# pilsbot/pilsbot_simulation#22) while the test compares the EKF's map -> base_footprint with Gazebo's
-# ground truth. The tolerances are the ones agreed after the M3 spike
+# pilsbot/pilsbot_simulation#22) while the test compares the EKF's map ->
+# base_footprint with Gazebo's ground truth. The tolerances are the ones agreed after the M3 spike
 # (pilsbot/pilsbot_navigation#8): heading <= 10 deg and position <= 6 m from
 # 25 m driven on, where the heading initialiser must have found an unknown
 # start heading (it resets the EKF after 20 m); with start_heading, the same
