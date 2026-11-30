@@ -144,7 +144,13 @@ in the simulation `pilsbot_simulation`'s relay publishes the first two.
   (`ekf_filter_node`, 2D, 30 Hz) fuses `/odom`'s forward speed, lateral
   speed (0, the nonholonomic constraint) and yaw rate, the IMU's yaw rate,
   and GNSS positions from `navsat_transform_node` (`/odometry/gps`). Its
-  output is **`/odometry/global`**. `config/localization.yaml` holds the
+  output is **`/odometry/global`**.
+- **`gnss_odometry_guard`** sits between `navsat_transform` and the EKF.
+  For a fix it cannot place, `navsat_transform` (robot_localization 3.5.5)
+  publishes the position (0, 0): that happens when it has no `map` ->
+  `base_footprint` at the fix's stamp, e.g. in the first seconds before the
+  controller runs. Fused, those positions held the EKF near `map`'s origin
+  for tens of seconds. The guard drops them and passes the rest on. `config/localization.yaml` holds the
   parameters, each non-default one with its source (the M3 spike,
   pilsbot/pilsbot_simulation#19, and the numbers agreed in this package's
   issue #8).
