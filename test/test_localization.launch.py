@@ -297,7 +297,7 @@ class TestLocalization(unittest.TestCase):
         return yaw_of(self.odom.pose.pose.orientation)
 
     def ground_truth_at(self, seconds):
-        """The ground-truth (x, y, yaw) stamped closest to seconds, or None."""
+        """Return the ground-truth (x, y, yaw) stamped closest to seconds, or None."""
         best = None
         for pose in reversed(self.ground_truth.history(MODEL)):
             gap = abs(stamp_seconds(pose.header.stamp) - seconds)
@@ -311,7 +311,7 @@ class TestLocalization(unittest.TestCase):
         return (transform.translation.x, transform.translation.y, yaw_of(transform.rotation))
 
     def estimate(self):
-        """The EKF's (stamp, x, y, yaw) of base_footprint in map, or None."""
+        """Return the EKF's (stamp, x, y, yaw) of base_footprint in map, or None."""
         try:
             transform = self.tf_buffer.lookup_transform('map', 'base_footprint', Time())
         except tf2_ros.TransformException:

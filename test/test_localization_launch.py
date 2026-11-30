@@ -40,7 +40,8 @@ class Started:
         self.package = node.node_package
         self.executable = node.node_executable
         self.name = evaluate(context, node._Node__node_name)
-        self.namespace = evaluate(context, node._Node__node_namespace)
+        namespace = node._Node__node_namespace
+        self.namespace = None if namespace is None else evaluate(context, namespace)
         self.remappings = {evaluate(context, source): evaluate(context, target)
                            for source, target in node._Node__remappings or []}
         self.parameters = merged_parameters(context, node._Node__parameters)
@@ -77,7 +78,7 @@ def diagonal(matrix):
 
 
 def flags(*true):
-    """A 15-entry robot_localization *_config with only the given states true."""
+    """Return a 15-entry robot_localization *_config with only the given states true."""
     return [index in true for index in range(15)]
 
 

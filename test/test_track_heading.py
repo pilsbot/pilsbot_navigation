@@ -156,8 +156,10 @@ LEVER = (0.3, 0.0)
 
 def drive(true_heading, start, odometry_path, noise=None):
     """
-    Pair an odometry path (base_footprint poses in odom, starting at the origin, heading 0)
-    with the fixes the antenna would get if the robot started at `start` in map with
+    Feed an odometry path and its fixes to a TrackHeading; return its estimates.
+
+    The path is base_footprint poses in odom (starting at the origin, heading 0); the
+    fixes are where the antenna is if the robot started at `start` in map with
     `true_heading`.
     """
     initialiser = TrackHeading(distance=20.0, min_fixes=5)

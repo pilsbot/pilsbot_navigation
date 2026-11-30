@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.8)
 project(pilsbot_navigation)
 
 find_package(ament_cmake REQUIRED)
+find_package(ament_cmake_python REQUIRED)
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
@@ -58,6 +59,16 @@ endif()
 
 install(DIRECTORY launch config
   DESTINATION share/${PROJECT_NAME}/
+)
+
+# localization.launch.py's own nodes: the heading initialiser and
+# first_fix_datum (Python package pilsbot_navigation, scripts as
+# executables).
+ament_python_install_package(${PROJECT_NAME})
+install(PROGRAMS
+  scripts/heading_initialiser.py
+  scripts/first_fix_datum.py
+  DESTINATION lib/${PROJECT_NAME}
 )
 
 ament_package()
