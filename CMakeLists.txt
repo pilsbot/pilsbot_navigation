@@ -49,8 +49,8 @@ if(BUILD_TESTING)
     RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
     TIMEOUT 2000
     LABELS "launch_test;gazebo")
-  # Three scenarios of about 70 s of sim time each in citysim_block without
-  # cameras, plus starting and stopping the sim three times.
+  # Three scenarios of about 50 to 60 s of sim time each in citysim_block
+  # without cameras, plus starting and stopping the sim three times.
   add_launch_test(test/test_localization.launch.py
     RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
     TIMEOUT 1800

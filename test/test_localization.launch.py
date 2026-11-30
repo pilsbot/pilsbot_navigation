@@ -2,8 +2,8 @@
 #
 # pilsbot_simulation's sim.launch.py in citysim_block without cameras, with
 # a fixed GNSS/IMU error seed, and localization.launch.py backend:=ekf.
-# The robot drives a route (gentle turns only: pilsbot/pilsbot_simulation#22)
-# while the test compares the EKF's map -> base_footprint with Gazebo's
+# The robot drives straight routes (turns run away:
+# pilsbot/pilsbot_simulation#22) while the test compares the EKF's map -> base_footprint with Gazebo's
 # ground truth. The tolerances are the ones agreed after the M3 spike
 # (pilsbot/pilsbot_navigation#8): heading <= 10 deg and position <= 6 m from
 # 25 m driven on, where the heading initialiser must have found an unknown
@@ -68,11 +68,10 @@ ROUND_TRIP_TOLERANCE = 0.001
 COMMAND_TOPIC = '/pilsbot_velocity_controller/cmd_vel'
 STEERING_AUTHORITY = 1.0
 SPEED = 1.0
-# Left. Not more at 1 m/s: pilsbot/pilsbot_simulation#22.
-GENTLE_LEFT = -0.111
 
 # Route phases: ('wait', seconds of sim time), ('straight', metres of
-# odometry), ('turn', degrees of odometry yaw, steering angle). The first
+# odometry), ('turn', degrees of odometry yaw, steering angle; at most
+# 0.111 rad at 1 m/s: pilsbot/pilsbot_simulation#22). The first
 # wait lets the controllers activate (hardware activator, 5 s) and the EKF
 # take in the first fixes.
 SCENARIOS = {
@@ -85,13 +84,16 @@ SCENARIOS = {
         'route': [('wait', 10.0), ('straight', 40.0)],
         'check_from': CHECK_AFTER_INITIALISER,
     },
-    # The spike's main route from the world's spawn point: east, a 90 deg
-    # left turn, north. The initialiser fits a path with a turn in it.
-    'unknown_heading_0_with_turn': {
-        'spawn': {},
+    # Heading south (-90 deg) on the north-south street (the spike's live90
+    # street, driven the other way). No turn: the spike's main route (east,
+    # a -0.111 rad left turn, north) went wrong in all four runs of this
+    # test: the steering ran away (pilsbot/pilsbot_simulation#22) or the
+    # robot kept turning after the turn. The initialiser's fit across a
+    # turn is covered by test_track_heading.py.
+    'unknown_heading_minus_90': {
+        'spawn': {'x': '-13.2', 'y': '12.0', 'yaw': str(-math.pi / 2)},
         'start_heading': None,
-        'route': [('wait', 10.0), ('straight', 15.8), ('turn', 90.0, GENTLE_LEFT),
-                  ('straight', 22.0)],
+        'route': [('wait', 10.0), ('straight', 32.0)],
         'check_from': CHECK_AFTER_INITIALISER,
     },
     # Spawned heading north with start_heading:=90: no initialiser, the

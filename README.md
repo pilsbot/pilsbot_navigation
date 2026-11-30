@@ -270,11 +270,10 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
 - `test/test_localization.launch.py` (label `gazebo`): the **localisation
   test**, once per scenario. `sim.launch.py` in `citysim_block` without
   cameras and with a fixed `sensor_seed`, the ground truth bridged from
-  Gazebo, and `localization.launch.py backend:=ekf`. The robot drives a
-  route with gentle turns only (pilsbot/pilsbot_simulation#22): spawned
-  heading west (180°, the filter assumes 0) 40 m straight; the spike's main
-  route from the world's spawn point (east, a 90° left turn, north); and
-  heading north with `start_heading:=90`. The estimate must stay within 10°
+  Gazebo, and `localization.launch.py backend:=ekf`. The robot drives
+  straight (turns may run away, pilsbot/pilsbot_simulation#22): heading
+  west (180°; the filter assumes 0) for 40 m, heading south (−90°) for 32 m,
+  and heading north with `start_heading:=90` for 32 m. The estimate must stay within 10°
   and 6 m of the ground truth from 25 m driven on (with `start_heading` from
   the start), the initialiser must reset the EKF exactly once (never with
   `start_heading`), `fromLL` must put points 100 m east and north of the
