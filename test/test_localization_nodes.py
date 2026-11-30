@@ -1,7 +1,8 @@
-# The heading initialiser and first_fix_datum as ROS nodes, in this process,
-# against fake navsat_transform services. Each test runs the node in its
-# own namespace, so a robot or sim on the same ROS_DOMAIN_ID is not
-# disturbed (the nodes use relative names; the launch file remaps them).
+# The heading initialiser, first_fix_datum and gnss_odometry_guard as ROS
+# nodes, in this process, against fake navsat_transform services and
+# topics. Each test runs the node in its own namespace, so a robot or sim
+# on the same ROS_DOMAIN_ID is not disturbed (the nodes use relative names;
+# the launch file remaps them).
 import math
 import os
 from pathlib import Path
@@ -330,7 +331,8 @@ def test_the_guard_drops_unplaced_fixes_and_passes_the_rest(ros):
     context, executor, namespace = ros
     test = rclpy.create_node('guard_test', namespace=namespace, context=context)
     executor.add_node(test)
-    executor.add_node(GnssOdometryGuard(namespace=namespace, context=context))
+    guard = GnssOdometryGuard(namespace=namespace, context=context)
+    executor.add_node(guard)
     unchecked = test.create_publisher(Odometry, 'odometry/gps_unchecked', 10)
     passed = []
     test.create_subscription(Odometry, 'odometry/gps', passed.append, 10)
@@ -344,3 +346,24 @@ def test_the_guard_drops_unplaced_fixes_and_passes_the_rest(ros):
 
     assert [(m.pose.pose.position.x, m.pose.pose.position.y) for m in passed] == \
         [(-13.1, -19.6), (-13.0, -19.4)]
+    # Counted in all, and in a row (reset by a position passed on).
+    assert guard.dropped == 3
+    assert guard.in_a_row == 0
+
+
+def test_the_guard_counts_drops_in_a_row(ros):
+    context, executor, namespace = ros
+    test = rclpy.create_node('guard_test', namespace=namespace, context=context)
+    executor.add_node(test)
+    guard = GnssOdometryGuard(namespace=namespace, context=context)
+    executor.add_node(guard)
+    unchecked = test.create_publisher(Odometry, 'odometry/gps_unchecked', 10)
+    spin_for(executor, 0.5)
+
+    # A bag without the URDF's base_footprint -> gps: every fix is unplaced.
+    for _ in range(4):
+        unchecked.publish(gnss_odometry(0.0, 0.0))
+        spin_for(executor, 0.05)
+    spin_until(executor, lambda: guard.dropped >= 4, 2.0)
+
+    assert (guard.dropped, guard.in_a_row) == (4, 4)
