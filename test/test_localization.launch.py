@@ -358,7 +358,10 @@ class TestLocalization(unittest.TestCase):
 
         def every():
             self.send(*command)
-            self.sample(scenario, errors)
+            # Only while driving: "from the start" is from the first metre,
+            # after the EKF had the standing phase's fixes.
+            if kind != 'wait':
+                self.sample(scenario, errors)
 
         return self.spin_until(done, PHASE_TIMEOUT, every)
 
