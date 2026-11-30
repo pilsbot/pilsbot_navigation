@@ -1,7 +1,8 @@
 # pilsbot_navigation
 
 Perception and navigation for Pilsbot: the OAK-D's point cloud, mapping
-with rtabmap, the Nav2 costmap configuration (`config/costmaps.yaml`) and a
+with rtabmap, localisation in a georeferenced `map` from GNSS, odometry and
+the IMU, the Nav2 costmap configuration (`config/costmaps.yaml`) and a
 standalone local costmap. The same launch files run on the robot and in the
 simulation (`pilsbot_simulation`).
 
@@ -115,6 +116,67 @@ with `republish` (see above): **both inputs read the left image raw**, so
 `input:=depth` needs the left camera's `republish`, `input:=stereo` both.
 Without it, the sync node gets no left image and rtabmap builds no map.
 
+## Localisation: `localization.launch.py`
+
+```bash
+ros2 launch pilsbot_navigation localization.launch.py backend:=ekf                    # robot
+ros2 launch pilsbot_navigation localization.launch.py backend:=ekf use_sim_time:=true # simulation
+ros2 launch pilsbot_navigation localization.launch.py backend:=ekf start_heading:=90  # heading known
+```
+
+The robot's pose in **`map`**: east-north at the site origin (x east, y
+north), with the UTM zone 32N scale (distances 4 cm per 100 m short), the
+same under every backend. One node publishes **`map` -> `odom`**; the
+controller keeps `odom` -> `base_footprint`. It needs
+`ros-humble-robot-localization` (with `ros-humble-geographic-msgs`), `/fix`
+(`sensor_msgs/NavSatFix` in `gps`), `/imu/data` (in `imu_link`) and `/odom`;
+in the simulation `pilsbot_simulation`'s relay publishes the first two.
+
+| Argument | Values | |
+|---|---|---|
+| `backend` | `rtabmap` (default), `ekf` | `rtabmap` is not implemented yet (pilsbot/pilsbot_navigation#9) and stops the launch: pass `backend:=ekf` |
+| `use_sim_time` | `false` (default), `true` | `true` in the simulation and for bags |
+| `site` | default `bremen_marktplatz` | the site origin: a file in `config/sites/` by name, or a path |
+| `datum` | `site` (default), `first_fix` | `first_fix`: the site origin is the first GNSS fix; `site` is ignored |
+| `start_heading` | empty (default), degrees | the heading at the start, east-north (0 east, 90 north); empty: unknown |
+
+- **`backend:=ekf`:** one robot_localization EKF in `map`
+  (`ekf_filter_node`, 2D, 30 Hz) fuses `/odom`'s forward speed, lateral
+  speed (0, the nonholonomic constraint) and yaw rate, the IMU's yaw rate,
+  and GNSS positions from `navsat_transform_node` (`/odometry/gps`). Its
+  output is **`/odometry/global`**. `config/localization.yaml` holds the
+  parameters, each non-default one with its source (the M3 spike,
+  pilsbot/pilsbot_simulation#19, and the numbers agreed in this package's
+  issue #8).
+- **`navsat_transform`** (`navsat_transform_node`) converts the fixes into
+  `map` for the EKF and serves **`/fromLL`** and **`/toLL`**
+  (`robot_localization/srv/FromLL`, `ToLL`) between latitude/longitude and
+  `map`; **`/gps/filtered`** is the EKF's position as a fix (Foxglove shows
+  it beside `/fix`). It needs one `/odometry/global` message before it
+  converts anything.
+- **Sites:** `config/sites/<name>.yaml` holds `name`, `latitude` and
+  `longitude` (WGS84 degrees). `bremen_marktplatz` (53.0758 N, 8.8072 E) is
+  the default and the origin of every simulation world. `map`'s x axis is
+  always east: a site has no yaw.
+- **`datum:=first_fix`:** `first_fix_datum` hands `navsat_transform` the
+  first fix with a position as the site origin (through `/datum`, yaw 0).
+  `map` then differs from run to run by the GNSS error of that fix, metres.
+- **Heading:** without `start_heading`, the filter starts at heading 0 and
+  does not know it. The **heading initialiser** (`heading_initialiser`)
+  pairs each fix (converted with `/fromLL`) with where odometry put the
+  antenna at the fix's stamp; after 20 m of odometry, on a track that spans
+  at least 10 m, it fits the odometry path onto the fixes (rotation and
+  translation, no scale; turns are fine) and resets the EKF once through
+  `/set_pose`, with a yaw variance of (5°)². Until then the heading and
+  position may be far off (from 180° off, the EKF alone may not converge).
+  `start_heading` sets the EKF's start heading with (5°)² instead and
+  skips the initialiser.
+- **Accuracy** (sim, M8-like GNSS errors): heading within 10° and position
+  within 6 m from 25 m driven on, with `start_heading` from the start. The
+  position error is mostly the GNSS receiver's slowly drifting error (about
+  2 m per axis); sidewalk-level precision needs rtabmap's map or the local
+  costmap.
+
 ## Costmaps: `config/costmaps.yaml`
 
 Nav2's `global_costmap` and `local_costmap`, in Nav2's layout
@@ -165,8 +227,12 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
 ```
 
 - `test/test_perception_launch.py`, `test/test_local_costmap_launch.py`,
-  `test/test_mapping_launch.py`: what the launch files start for each
-  argument (no ROS graph, fast).
+  `test/test_mapping_launch.py`, `test/test_localization_launch.py`: what
+  the launch files start for each argument (no ROS graph, fast).
+- `test/test_track_heading.py`: the heading initialiser's fit and odometry
+  track (no ROS). `test/test_localization_nodes.py`: the heading
+  initialiser and `first_fix_datum` as nodes in the test process, each in
+  its own namespace, against fake `navsat_transform` services.
 - `test/test_costmaps_config.py`: `costmaps.yaml`'s frames, footprint (it
   holds the robot profile's wheels), observation sources and frustum.
 - `test/test_frame.launch.py` (label `gazebo`): the **frame test**. It starts
@@ -195,3 +261,17 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   drive; on `/tf` and `/tf_static` nothing else may give `odom` a parent or
   `map` a child. Its grid must mark the target's face and leave the floor in
   front of it free. It also skips itself without rtabmap.
+- `test/test_localization.launch.py` (label `gazebo`): the **localisation
+  test**, once per scenario. `sim.launch.py` in `citysim_block` without
+  cameras and with a fixed `sensor_seed`, the ground truth bridged from
+  Gazebo, and `localization.launch.py backend:=ekf`. The robot drives a
+  route with gentle turns only (pilsbot/pilsbot_simulation#22): spawned
+  heading west (180°, the filter assumes 0) 40 m straight; the spike's main
+  route from the world's spawn point (east, a 90° left turn, north); and
+  heading north with `start_heading:=90`. The estimate must stay within 10°
+  and 6 m of the ground truth from 25 m driven on (with `start_heading` from
+  the start), the initialiser must reset the EKF exactly once (never with
+  `start_heading`), `fromLL` must put points 100 m east and north of the
+  origin within 0.1 m, `toLL` then `fromLL` must return within 1 mm, and
+  only the EKF may give `odom` a parent. It also skips itself without
+  `robot_localization` or `citysim`.
