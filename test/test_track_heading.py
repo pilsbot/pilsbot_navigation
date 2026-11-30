@@ -250,3 +250,61 @@ def test_the_estimate_is_given_for_the_last_fix():
     assert estimate.stamp == 8.0
     assert (estimate.x, estimate.y) == pytest.approx((5.0, 7.0))
     assert angle_error(estimate.heading, math.pi / 2) < 1e-9
+
+
+def stand_then_drive(standing, drift, length=20, step=1.0):
+    """
+    Stand `standing` seconds at the origin, then drive straight at `step` m per fix.
+
+    One fix per second; drift(t) is the GNSS error (x, y) at second t. Returns the
+    TrackHeading and its estimate once `length` metres are driven.
+    """
+    initialiser = TrackHeading(distance=float(length), min_fixes=5)
+    estimate, t, driven = None, 0, 0.0
+    while estimate is None:
+        driven = max(0.0, (t - standing) * step)
+        pose = (driven, 0.0, 0.0)
+        antenna = antenna_position(pose, LEVER)
+        initialiser.add_fix(antenna, antenna + np.asarray(drift(t)), pose, stamp=float(t))
+        estimate = initialiser.estimate(driven)
+        t += 1
+    return initialiser, estimate
+
+
+def test_standing_long_does_not_turn_the_estimate():
+    # GNSS errors drift slowly (the spike's relay: tau 120 s, 2.1 m per axis).
+    # Here the error swings 2 m left and right across 10 minutes of standing
+    # (it averages out), and is about 2 m left while driving. Every fix taken
+    # while standing pinned the start near its true position, so the 2 m
+    # offset of the drive could not go into the translation and turned the
+    # heading (by 7 deg here). Only one fix per standing place counts.
+    def drift(t):
+        return (0.0, 2.0 * math.sin(2 * math.pi * t / 480.0))
+
+    initialiser, estimate = stand_then_drive(600, drift)
+
+    assert angle_error(estimate.heading, 0.0) < math.radians(1.0)
+    # One pair for the standing, then one per metre driven.
+    assert estimate.fixes == 21
+    assert len(initialiser.fixes) == 21
+
+
+def test_standing_for_hours_keeps_one_pair():
+    initialiser = TrackHeading(distance=20.0, min_fixes=5)
+    for t in range(4 * 3600):
+        initialiser.add_fix((0.3, 0.0), (0.3 + math.sin(t), math.cos(t)), (0.0, 0.0, 0.0),
+                            stamp=float(t))
+
+    assert len(initialiser.fixes) == 1
+    # The last fix is kept.
+    assert initialiser.fixes[0] == pytest.approx((0.3 + math.sin(4 * 3600 - 1),
+                                                  math.cos(4 * 3600 - 1)))
+    assert initialiser.estimate(driven=0.0) is None
+
+
+def test_driving_slowly_still_collects_the_track():
+    # 0.2 m per fix: a new pair every 0.6 m (not every fix), never none.
+    initialiser, estimate = stand_then_drive(5, lambda t: (0.0, 0.0), step=0.2)
+
+    assert angle_error(estimate.heading, 0.0) < 1e-9
+    assert 30 <= estimate.fixes <= 40
