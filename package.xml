@@ -4,15 +4,21 @@
   <name>pilsbot_navigation</name>
   <version>0.0.0</version>
   <description>Pilsbot perception and navigation: the OAK-D point cloud (perception.launch.py,
-    cloud:=depth|stereo), mapping with rtabmap (mapping.launch.py, input:=depth|stereo), the
-    Nav2 costmap configuration and a standalone local costmap (local_costmap.launch.py), for
-    the robot and the simulation.</description>
+    cloud:=depth|stereo), mapping with rtabmap (mapping.launch.py, input:=depth|stereo),
+    localisation in a georeferenced map from GNSS, odometry and the IMU (localization.launch.py,
+    backend:=ekf), the Nav2 costmap configuration and a standalone local costmap
+    (local_costmap.launch.py), for the robot and the simulation.</description>
   <maintainer email="j.hackbarth@cubegaming.de">Johannes Hackbarth</maintainer>
   <license>TODO: License declaration</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
+  <!-- The heading initialiser's and first_fix_datum's Python package. -->
+  <buildtool_depend>ament_cmake_python</buildtool_depend>
 
   <exec_depend>depth_image_proc</exec_depend>
+  <!-- localization.launch.py's own nodes: the heading initialiser and first_fix_datum. -->
+  <exec_depend>geographic_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
   <!-- image_proc's rectify/debayer nodes, for camera sources without
        rectified images (not used by perception.launch.py yet). -->
   <exec_depend>image_proc</exec_depend>
@@ -21,13 +27,21 @@
   <!-- local_costmap.launch.py: the standalone costmap and its lifecycle manager. -->
   <exec_depend>nav2_costmap_2d</exec_depend>
   <exec_depend>nav2_lifecycle_manager</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>rclcpp_components</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <!-- localization.launch.py: ekf_node, navsat_transform_node and their services
+       (ros-humble-robot-localization). -->
+  <exec_depend>robot_localization</exec_depend>
   <!-- mapping.launch.py: rtabmap and its image pairing (ros-humble-rtabmap-ros). -->
   <exec_depend>rtabmap_slam</exec_depend>
   <exec_depend>rtabmap_sync</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>spatio_temporal_voxel_layer</exec_depend>
   <exec_depend>stereo_image_proc</exec_depend>
+  <exec_depend>tf2_ros_py</exec_depend>
 
   <test_depend>ackermann_msgs</test_depend>
   <test_depend>ament_cmake_pytest</test_depend>
@@ -35,19 +49,16 @@
   <test_depend>ament_index_python</test_depend>
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
+  <!-- The localisation test's world. -->
+  <test_depend>citysim</test_depend>
   <test_depend>launch_testing_ament_cmake</test_depend>
-  <test_depend>nav_msgs</test_depend>
   <!-- Its robot profile, for the footprint test. -->
   <test_depend>pilsbot_description</test_depend>
   <test_depend>pilsbot_simulation</test_depend>
-  <test_depend>python3-numpy</test_depend>
   <test_depend>python3-pytest</test_depend>
-  <test_depend>rclpy</test_depend>
   <test_depend>ros_gz_sim</test_depend>
   <test_depend>rtabmap_msgs</test_depend>
-  <test_depend>sensor_msgs</test_depend>
   <test_depend>sensor_msgs_py</test_depend>
-  <test_depend>tf2_ros_py</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

@@ -4,6 +4,7 @@
 #
 # A copy of pilsbot_simulation's test/sim_test_support.py, which is not
 # installed, plus the checks for pilsbot_simulation itself.
+from collections import defaultdict, deque
 import os
 from pathlib import Path
 import shutil
@@ -12,6 +13,8 @@ import time
 
 from ament_index_python.packages import get_package_share_directory, PackageNotFoundError
 from launch.actions import SetEnvironmentVariable
+from launch_ros.actions import Node
+from tf2_msgs.msg import TFMessage
 
 # Keeps this run's Gazebo transport apart from any other Gazebo on the machine
 # (ROS_DOMAIN_ID is isolated by the CMake test runner), and finds this run's
@@ -42,6 +45,59 @@ def partition_actions():
     """Launch actions that put the run's Gazebo into its own partition."""
     return [SetEnvironmentVariable('IGN_PARTITION', PARTITION),
             SetEnvironmentVariable('GZ_PARTITION', PARTITION)]
+
+
+# Ground truth for the tests: the poses of the world's models and links
+# (gz's dynamic_pose/info, Pose_V) as tf2_msgs/TFMessage, the model's pose
+# under child_frame_id = the model's name ("pilsbot", base_footprint). The
+# bridged messages carry no stamps: GroundTruth stamps them with the sim clock
+# on arrival. Never a blocking `ign model -p` inside a timed run
+# (pilsbot/pilsbot_simulation#15).
+GROUND_TRUTH_TOPIC = '/ground_truth/poses'
+
+
+def ground_truth_bridge(world):
+    """Bridge the ground truth of a world (its <world name>) to GROUND_TRUTH_TOPIC."""
+    gz_topic = f'/world/{world}/dynamic_pose/info'
+    return Node(
+        package='ros_gz_bridge', executable='parameter_bridge', name='ground_truth_bridge',
+        output='screen',
+        arguments=[f'{gz_topic}@tf2_msgs/msg/TFMessage[ignition.msgs.Pose_V'],
+        remappings=[(gz_topic, GROUND_TRUTH_TOPIC)],
+        parameters=[{'use_sim_time': True}])
+
+
+class GroundTruth:
+    """
+    The ground-truth poses on GROUND_TRUTH_TOPIC, stamped on arrival.
+
+    Each pose (geometry_msgs/TransformStamped, keyed by child_frame_id, e.g.
+    the model's name) gets the node's clock as its stamp when it arrives:
+    sim time on a node with use_sim_time. latest(name) is the newest pose,
+    history(name) the last `depth` poses in order of arrival.
+    """
+
+    def __init__(self, node, depth=1000):
+        self.node = node
+        self.received = 0
+        self.poses = defaultdict(lambda: deque(maxlen=depth))
+        node.create_subscription(TFMessage, GROUND_TRUTH_TOPIC, self.on_poses, 10)
+
+    def on_poses(self, message):
+        stamp = self.node.get_clock().now().to_msg()
+        for transform in message.transforms:
+            transform.header.stamp = stamp
+            self.poses[transform.child_frame_id].append(transform)
+        self.received += 1
+
+    def latest(self, name):
+        """Return the newest pose of name, or None."""
+        poses = self.poses.get(name)
+        return poses[-1] if poses else None
+
+    def history(self, name):
+        """Return the last poses of name, oldest first (empty if none)."""
+        return self.poses.get(name, deque())
 
 
 def processes_in_partition():

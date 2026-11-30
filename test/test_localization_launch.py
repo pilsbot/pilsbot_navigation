@@ -1,0 +1,353 @@
+# What localization.launch.py starts, with which parameters, for every
+# argument. The launch description is expanded without starting anything.
+# The numbers are the ones agreed after the M3 spike
+# (pilsbot/pilsbot_navigation#8, latest comment).
+import math
+from pathlib import Path
+import sys
+
+from launch_ros.actions import Node
+import pytest
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from launch_expansion import evaluate, expand as expand_launch_file, \
+    merged_parameters  # noqa: E402, I100
+
+PACKAGE = Path(__file__).resolve().parents[1]
+LAUNCH_FILE = PACKAGE / 'launch' / 'localization.launch.py'
+SITES = PACKAGE / 'config' / 'sites'
+
+EKF = ('robot_localization', 'ekf_node')
+NAVSAT = ('robot_localization', 'navsat_transform_node')
+HEADING_INITIALISER = ('pilsbot_navigation', 'heading_initialiser.py')
+FIRST_FIX_DATUM = ('pilsbot_navigation', 'first_fix_datum.py')
+
+# robot_localization's state vector.
+X, Y, Z, ROLL, PITCH, YAW, VX, VY, VZ, VROLL, VPITCH, VYAW, AX, AY, AZ = range(15)
+MARKTPLATZ = [53.0758, 8.8072, 0.0]
+START_HEADING_VARIANCE = math.radians(5.0) ** 2
+
+
+def expand(**arguments):
+    return expand_launch_file(LAUNCH_FILE, **arguments)
+
+
+class Started:
+    """A Node action's package, executable, name and what it is given."""
+
+    def __init__(self, context, node):
+        self.package = node.node_package
+        self.executable = node.node_executable
+        self.name = evaluate(context, node._Node__node_name)
+        self.namespace = evaluate(context, node._Node__node_namespace)
+        self.remappings = {evaluate(context, source): evaluate(context, target)
+                           for source, target in node._Node__remappings or []}
+        self.parameters = merged_parameters(context, node._Node__parameters)
+
+
+def nodes(**arguments):
+    """{(package, executable): Started} of every node the launch starts."""
+    arguments.setdefault('backend', 'ekf')
+    context, actions = expand(**arguments)
+    started = {}
+    for action in actions:
+        assert isinstance(action, Node), f'not a node: {action}'
+        node = Started(context, action)
+        assert (node.package, node.executable) not in started
+        started[node.package, node.executable] = node
+    return started
+
+
+def ekf(**arguments):
+    return nodes(**arguments)[EKF]
+
+
+def navsat(**arguments):
+    return nodes(**arguments)[NAVSAT]
+
+
+def diagonal(matrix):
+    assert len(matrix) == 15 * 15
+    for row in range(15):
+        for column in range(15):
+            if row != column:
+                assert matrix[row * 15 + column] == 0, (row, column)
+    return [matrix[i * 16] for i in range(15)]
+
+
+def flags(*true):
+    """A 15-entry robot_localization *_config with only the given states true."""
+    return [index in true for index in range(15)]
+
+
+# --- Backends -------------------------------------------------------------------
+
+def test_rtabmap_is_the_default_backend_and_not_implemented_yet():
+    with pytest.raises(RuntimeError, match=r'backend:=rtabmap.*not implemented yet.*#9'):
+        expand()
+
+
+def test_the_ekf_backend_runs_one_ekf_navsat_transform_and_the_heading_initialiser():
+    assert set(nodes(backend='ekf')) == {EKF, NAVSAT, HEADING_INITIALISER}
+
+
+@pytest.mark.parametrize('value', ['', 'EKF', 'ukf'])
+def test_an_unknown_backend_fails_the_launch(value):
+    with pytest.raises(RuntimeError, match='"backend"'):
+        expand(backend=value)
+
+
+def test_the_nodes_are_in_the_root_namespace():
+    # /fromLL, /toLL, /set_pose and /datum are the services and topic the
+    # spec names.
+    for node in nodes().values():
+        assert node.namespace in ('', '/', None)
+
+
+# --- The EKF (ekf_filter_node) ------------------------------------------------------
+
+def test_one_ekf_in_map_publishes_map_to_odom():
+    # The controller keeps odom -> base_footprint; the EKF in map publishes
+    # map -> odom only.
+    node = ekf()
+    parameters = node.parameters
+
+    assert node.name == 'ekf_filter_node'
+    assert parameters['world_frame'] == 'map'
+    assert parameters['map_frame'] == 'map'
+    assert parameters['odom_frame'] == 'odom'
+    assert parameters['base_link_frame'] == 'base_footprint'
+    assert parameters['publish_tf'] is True
+
+
+def test_the_ekf_runs_in_the_plane_at_30_hz():
+    parameters = ekf().parameters
+
+    assert parameters['two_d_mode'] is True
+    assert parameters['frequency'] == 30.0
+
+
+def test_the_ekf_output_is_odometry_global():
+    assert ekf().remappings['odometry/filtered'] == '/odometry/global'
+
+
+def test_the_ekf_fuses_odometry_vx_vy_and_yaw_rate():
+    # vy = 0 is the nonholonomic constraint (decision 2 after the spike).
+    parameters = ekf().parameters
+
+    assert parameters['odom0'] == '/odom'
+    assert parameters['odom0_config'] == flags(VX, VY, VYAW)
+    assert parameters['odom0_differential'] is False
+    assert parameters['odom0_relative'] is False
+
+
+def test_the_ekf_fuses_the_imus_yaw_rate_only():
+    # Game rotation vector: no absolute yaw; roll and pitch do not matter
+    # in two_d_mode; the accelerometer is not fused.
+    parameters = ekf().parameters
+
+    assert parameters['imu0'] == '/imu/data'
+    assert parameters['imu0_config'] == flags(VYAW)
+
+
+def test_the_ekf_fuses_gnss_positions_from_navsat_transform():
+    parameters = ekf().parameters
+
+    assert parameters['odom1'] == '/odometry/gps'
+    assert parameters['odom1_config'] == flags(X, Y)
+
+
+def test_the_ekf_smooths_lagged_gnss_over_two_seconds():
+    # odometry/gps lags by up to a navsat period; the filter rewinds.
+    parameters = ekf().parameters
+
+    assert parameters['smooth_lagged_data'] is True
+    assert parameters['history_length'] == 2.0
+
+
+def test_the_agreed_process_noise():
+    noise = diagonal(ekf().parameters['process_noise_covariance'])
+
+    assert noise[X] == noise[Y] == 0.01
+    assert noise[YAW] == 1e-3
+    assert noise[VX] == 0.025
+    assert noise[VYAW] == 0.02
+    assert all(value > 0 for value in noise)
+
+
+def test_an_unknown_start_heading_starts_the_filter_at_0_with_a_wide_yaw_variance():
+    parameters = ekf().parameters
+    covariance = diagonal(parameters['initial_estimate_covariance'])
+
+    assert parameters['initial_state'] == [0.0] * 15
+    assert covariance[X] == covariance[Y] == 1e4
+    assert covariance[YAW] == 10.0
+
+
+@pytest.mark.parametrize('degrees', ['90', '180', '-45.5', '0'])
+def test_start_heading_sets_the_filters_initial_yaw_and_skips_the_initialiser(degrees):
+    started = nodes(start_heading=degrees)
+    parameters = started[EKF].parameters
+    covariance = diagonal(parameters['initial_estimate_covariance'])
+
+    assert HEADING_INITIALISER not in started
+    assert parameters['initial_state'][YAW] == pytest.approx(math.radians(float(degrees)))
+    assert [value for i, value in enumerate(parameters['initial_state']) if i != YAW] == \
+        [0.0] * 14
+    assert covariance[YAW] == pytest.approx(START_HEADING_VARIANCE)
+    assert covariance[X] == covariance[Y] == 1e4
+
+
+@pytest.mark.parametrize('value', ['east', 'nan', 'inf', '90deg'])
+def test_an_invalid_start_heading_fails_the_launch(value):
+    with pytest.raises(RuntimeError, match='start_heading'):
+        expand(backend='ekf', start_heading=value)
+
+
+# --- navsat_transform -------------------------------------------------------------
+
+def test_navsat_transform_takes_the_site_origin_as_its_datum():
+    node = navsat()
+    parameters = node.parameters
+
+    assert node.name == 'navsat_transform'
+    assert parameters['wait_for_datum'] is True
+    assert parameters['datum'] == MARKTPLATZ
+
+
+def test_navsat_transform_keeps_map_east_north_with_utm_scale():
+    # yaw_offset is added to the datum's yaw; use_local_cartesian is broken
+    # in robot_localization 3.5.5 (UTM 32N agreed); no map -> utm frame.
+    parameters = navsat().parameters
+
+    assert parameters['yaw_offset'] == 0.0
+    assert parameters['magnetic_declination_radians'] == 0.0
+    assert parameters['use_odometry_yaw'] is False
+    assert parameters['use_local_cartesian'] is False
+    assert parameters['broadcast_cartesian_transform'] is False
+
+
+def test_navsat_transform_flattens_and_publishes_the_filtered_position():
+    parameters = navsat().parameters
+
+    assert parameters['zero_altitude'] is True
+    assert parameters['publish_filtered_gps'] is True
+    assert parameters['frequency'] == 30.0
+
+
+def test_navsat_transform_reads_fix_and_the_ekf_and_feeds_the_ekf():
+    assert navsat().remappings == {
+        'gps/fix': '/fix',
+        'odometry/filtered': '/odometry/global',
+        'odometry/gps': '/odometry/gps',
+        'gps/filtered': '/gps/filtered',
+    }
+
+
+# --- Sites and datum:=first_fix --------------------------------------------------
+
+def test_bremen_marktplatz_is_the_default_site():
+    site = yaml.safe_load((SITES / 'bremen_marktplatz.yaml').read_text())
+
+    assert (site['latitude'], site['longitude']) == (53.0758, 8.8072)
+    assert navsat(site='bremen_marktplatz').parameters['datum'] == MARKTPLATZ
+
+
+def test_every_shipped_site_file_loads():
+    files = sorted(SITES.glob('*.yaml'))
+
+    assert files, 'no site files'
+    for path in files:
+        datum = navsat(site=path.stem).parameters['datum']
+        assert datum[2] == 0.0, f'{path.name}: map must point east'
+
+
+def test_a_site_file_by_path(tmp_path):
+    site = tmp_path / 'hof.yaml'
+    site.write_text('name: Hof\nlatitude: 53.1\nlongitude: 8.85\n')
+
+    assert navsat(site=str(site)).parameters['datum'] == [53.1, 8.85, 0.0]
+
+
+def test_an_unknown_site_names_the_known_ones():
+    with pytest.raises(RuntimeError, match='bremen_marktplatz'):
+        expand(backend='ekf', site='atlantis')
+
+
+@pytest.mark.parametrize('content, problem', [
+    ('latitude: 53.1\n', 'longitude'),
+    ('latitude: 53.1\nlongitude: east\n', 'longitude'),
+    ('latitude: 91.0\nlongitude: 8.8\n', 'latitude'),
+    ('latitude: 53.1\nlongitude: 8.8\nyaw: 0.5\n', 'yaw'),
+    ('- 53.1\n- 8.8\n', 'latitude'),
+])
+def test_a_broken_site_file_fails_the_launch(tmp_path, content, problem):
+    site = tmp_path / 'broken.yaml'
+    site.write_text(content)
+
+    with pytest.raises(RuntimeError, match=problem):
+        expand(backend='ekf', site=str(site))
+
+
+def test_datum_first_fix_takes_the_origin_from_the_first_fix():
+    started = nodes(datum='first_fix')
+    parameters = started[NAVSAT].parameters
+
+    assert FIRST_FIX_DATUM in started
+    # first_fix_datum hands navsat_transform the datum through /datum.
+    # navsat_transform's own first-fix mode would take map's orientation
+    # from an absolute IMU heading, which the game rotation vector has not:
+    # its IMU input stays unconnected.
+    assert parameters['wait_for_datum'] is False
+    assert 'datum' not in parameters
+    assert started[NAVSAT].remappings['imu'] == '/navsat_transform/unused_imu'
+    assert started[FIRST_FIX_DATUM].remappings == {'fix': '/fix', 'datum': '/datum'}
+
+
+def test_datum_site_is_the_default():
+    assert FIRST_FIX_DATUM not in nodes()
+    assert 'imu' not in navsat().remappings
+
+
+@pytest.mark.parametrize('value', ['', 'first', 'Site'])
+def test_an_unknown_datum_value_fails_the_launch(value):
+    with pytest.raises(RuntimeError, match='"datum"'):
+        expand(backend='ekf', datum=value)
+
+
+# --- The heading initialiser ---------------------------------------------------------
+
+def test_the_heading_initialiser_resets_the_ekf_after_20_m():
+    node = nodes()[HEADING_INITIALISER]
+
+    assert node.name == 'heading_initialiser'
+    assert node.parameters['distance'] == 20.0
+    assert node.parameters['yaw_variance'] == pytest.approx(START_HEADING_VARIANCE)
+    assert node.remappings == {
+        'odom': '/odom',
+        'fix': '/fix',
+        'odometry/gps': '/odometry/gps',
+        'fromLL': '/fromLL',
+        'set_pose': '/set_pose',
+    }
+
+
+# --- Sim time -----------------------------------------------------------------------
+
+@pytest.mark.parametrize('arguments', [{}, {'datum': 'first_fix'}])
+def test_wall_time_by_default(arguments):
+    for node in nodes(**arguments).values():
+        assert node.parameters['use_sim_time'] is False
+
+
+@pytest.mark.parametrize('arguments', [{}, {'datum': 'first_fix'}])
+def test_use_sim_time_reaches_every_node(arguments):
+    for node in nodes(use_sim_time='true', **arguments).values():
+        assert node.parameters['use_sim_time'] is True
+
+
+@pytest.mark.parametrize('value', ['', 'True', 'yes'])
+def test_an_unknown_use_sim_time_value_fails_the_launch(value):
+    with pytest.raises(RuntimeError, match='"use_sim_time"'):
+        expand(backend='ekf', use_sim_time=value)
