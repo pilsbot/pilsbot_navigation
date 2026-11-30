@@ -144,16 +144,18 @@ in the simulation `pilsbot_simulation`'s relay publishes the first two.
   (`ekf_filter_node`, 2D, 30 Hz) fuses `/odom`'s forward speed, lateral
   speed (0, the nonholonomic constraint) and yaw rate, the IMU's yaw rate,
   and GNSS positions from `navsat_transform_node` (`/odometry/gps`). Its
-  output is **`/odometry/global`**.
-- **`gnss_odometry_guard`** sits between `navsat_transform` and the EKF.
-  For a fix it cannot place, `navsat_transform` (robot_localization 3.5.5)
-  publishes the position (0, 0): that happens when it has no `map` ->
-  `base_footprint` at the fix's stamp, e.g. in the first seconds before the
-  controller runs. Fused, those positions held the EKF near `map`'s origin
-  for tens of seconds. The guard drops them and passes the rest on. `config/localization.yaml` holds the
+  output is **`/odometry/global`**. `config/localization.yaml` holds the
   parameters, each non-default one with its source (the M3 spike,
   pilsbot/pilsbot_simulation#19, and the numbers agreed in this package's
   issue #8).
+- **`gnss_odometry_guard`** sits between `navsat_transform` and the EKF.
+  For a fix it cannot place, `navsat_transform` (robot_localization 3.5.5)
+  publishes the position (0, 0): that happens when tf has no `map` ->
+  `base_footprint` at the fix's stamp (in the first seconds, before the
+  controller runs) or no `base_footprint` -> `gps` (a bag replayed without
+  the URDF's frames: then every fix). Fused, those positions held the EKF
+  near `map`'s origin for tens of seconds. The guard drops them, logs each
+  drop, and passes the rest on.
 - **`navsat_transform`** (`navsat_transform_node`) converts the fixes into
   `map` for the EKF and serves **`/fromLL`** and **`/toLL`**
   (`robot_localization/srv/FromLL`, `ToLL`) between latitude/longitude and
@@ -170,7 +172,8 @@ in the simulation `pilsbot_simulation`'s relay publishes the first two.
 - **Heading:** without `start_heading`, the filter starts at heading 0 and
   does not know it. The **heading initialiser** (`heading_initialiser`)
   pairs each fix (converted with `/fromLL`) with where odometry put the
-  antenna at the fix's stamp; after 20 m of odometry, on a track that spans
+  antenna at the fix's stamp, one pair per place (standing leaves one, the
+  latest); after 20 m of odometry, on a track that spans
   at least 10 m, it fits the odometry path onto the fixes (rotation and
   translation, no scale; turns are fine) and resets the EKF once through
   `/set_pose`, with a yaw variance of (5°)². Until then the heading and
@@ -237,8 +240,9 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   the launch files start for each argument (no ROS graph, fast).
 - `test/test_track_heading.py`: the heading initialiser's fit and odometry
   track (no ROS). `test/test_localization_nodes.py`: the heading
-  initialiser and `first_fix_datum` as nodes in the test process, each in
-  its own namespace, against fake `navsat_transform` services.
+  initialiser, `first_fix_datum` and `gnss_odometry_guard` as nodes in the
+  test process, each in its own namespace, against fake `navsat_transform`
+  services and topics.
 - `test/test_costmaps_config.py`: `costmaps.yaml`'s frames, footprint (it
   holds the robot profile's wheels), observation sources and frustum.
 - `test/test_frame.launch.py` (label `gazebo`): the **frame test**. It starts
