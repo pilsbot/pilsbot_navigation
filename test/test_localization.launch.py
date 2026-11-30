@@ -89,7 +89,8 @@ SCENARIOS = {
     # a -0.111 rad left turn, north) went wrong in all four runs of this
     # test: the steering ran away (pilsbot/pilsbot_simulation#22) or the
     # robot kept turning after the turn. The initialiser's fit across a
-    # turn is covered by test_track_heading.py.
+    # turn is covered by test_track_heading.py. Add a gentle turn here once
+    # pilsbot/pilsbot_simulation#22 is fixed.
     'unknown_heading_minus_90': {
         'spawn': {'x': '-13.2', 'y': '12.0', 'yaw': str(-math.pi / 2)},
         'start_heading': None,
@@ -97,7 +98,9 @@ SCENARIOS = {
         'check_from': CHECK_AFTER_INITIALISER,
     },
     # Spawned heading north with start_heading:=90: no initialiser, the
-    # tolerances hold from the start.
+    # tolerances hold from the start of the drive. The standing before it
+    # is not compared: the EKF sits at map's origin until its first GNSS
+    # position.
     'start_heading_90': {
         'spawn': {'x': '-13.2', 'y': '-20.0', 'yaw': str(math.pi / 2)},
         'start_heading': '90',
