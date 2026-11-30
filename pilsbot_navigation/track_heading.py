@@ -5,11 +5,14 @@ The EKF of localization.launch.py backend:=ekf cannot find an unknown start
 heading reliably by itself (from 180 deg off it may not converge at all:
 the M3 spike, pilsbot/pilsbot_simulation#19). The heading initialiser pairs
 each GNSS fix (the antenna in map) with where odometry put the antenna at
-the fix's stamp (in odom). Once odometry has driven `distance` metres it
-fits the odometry path onto the fixes with a rigid 2D transform (rotation
-and translation, no scale; 2D Procrustes) and takes the robot's pose in map
-from it. Turns in the path do not matter. In the spike's Monte Carlo (500
-GNSS error seeds) the heading after 20 m was within 7.3 deg in 95 % of runs.
+the fix's stamp (in odom), one pair per place (TrackHeading). Once odometry
+has driven `distance` metres it fits the odometry path onto the fixes with
+a rigid 2D transform (rotation and translation, no scale; 2D Procrustes)
+and takes the robot's pose in map from it. Turns in the path do not matter.
+In the spike's Monte Carlo (500 GNSS error seeds) the heading after 20 m
+was within 7.3 deg in 95 % of runs. With the spike's error model, 300
+seeds and 10 s to 30 min standing before 20 m straight, this
+implementation gives 7.0 to 7.6 deg (95 %).
 """
 
 from collections import deque
@@ -102,7 +105,7 @@ class Estimate:
     heading: float  # yaw of base_footprint in map [rad]
     rotation: float  # of odom against map [rad]
     residual_rms: float  # of the fit [m]
-    fixes: int
+    fixes: int  # pairs in the fit (TrackHeading keeps one per place)
     stamp: float
 
 
@@ -112,28 +115,50 @@ class TrackHeading:
 
     add_fix() takes the antenna in odom and in map, and the robot's (base_footprint)
     odometry pose, at one fix. estimate() returns the robot's pose in map at the last
-    fix once `distance` metres are driven, at least `min_fixes` fixes are in, and the
+    fix once `distance` metres are driven, at least `min_fixes` pairs are kept, and the
     antenna's path spans at least half the distance (so that metre-level GNSS errors
     do not decide the fit, e.g. on a small circle).
+
+    A fix becomes a new pair only once the antenna has moved `spacing` metres in odom
+    from where the last pair's place began; until then it replaces the last pair.
+    Standing (at boot, at the start of a bag) thus leaves one pair. Many pairs at one
+    place would average their GNSS errors out and pin that place in map, so that the
+    slowly drifting GNSS error of the drive (the spike's relay: tau 120 s) could not
+    go into the translation and would turn the heading instead. It also bounds the
+    pairs to about one per `spacing` metres driven.
     """
 
-    def __init__(self, distance=20.0, min_fixes=5):
+    def __init__(self, distance=20.0, min_fixes=5, spacing=0.5):
         self.distance = distance
         self.min_fixes = min_fixes
-        self.odometry = []  # antenna in odom
-        self.fixes = []  # antenna in map
+        self.spacing = spacing
+        self.odometry = []  # antenna in odom, one per pair
+        self.fixes = []  # antenna in map, one per pair
+        self.place = None  # antenna in odom where the last pair's place began
+        self.settled_span = 0.0  # largest distance between the pairs but the last
         self.last_pose = None
         self.last_stamp = None
 
     def add_fix(self, antenna_odom, antenna_map, pose, stamp=None):
-        self.odometry.append(np.asarray(antenna_odom, dtype=float))
-        self.fixes.append(np.asarray(antenna_map, dtype=float))
+        antenna_odom = np.asarray(antenna_odom, dtype=float)
+        antenna_map = np.asarray(antenna_map, dtype=float)
+        if self.place is not None and \
+                np.linalg.norm(antenna_odom - self.place) < self.spacing:
+            self.odometry[-1] = antenna_odom
+            self.fixes[-1] = antenna_map
+        else:
+            if self.odometry:
+                self.settled_span = max(self.settled_span,
+                                        reach(self.odometry[-1], self.odometry[:-1]))
+            self.odometry.append(antenna_odom)
+            self.fixes.append(antenna_map)
+            self.place = antenna_odom
         self.last_pose = pose
         self.last_stamp = stamp
 
     def span(self):
-        points = np.array(self.odometry)
-        return float(np.max(np.linalg.norm(points[:, None, :] - points[None, :, :], axis=2)))
+        """Return the largest distance between two pairs' odometry points."""
+        return max(self.settled_span, reach(self.odometry[-1], self.odometry[:-1]))
 
     def estimate(self, driven):
         if driven < self.distance or len(self.fixes) < max(self.min_fixes, 2) or \
@@ -148,3 +173,10 @@ class TrackHeading:
                         heading=wrap(yaw + rotation), rotation=rotation,
                         residual_rms=float(np.sqrt(np.mean(np.sum(residuals ** 2, axis=1)))),
                         fixes=len(self.fixes), stamp=self.last_stamp)
+
+
+def reach(point, points):
+    """Return the largest distance from point to any of points (0 for none)."""
+    if not points:
+        return 0.0
+    return float(np.max(np.linalg.norm(np.asarray(points) - point, axis=1)))
