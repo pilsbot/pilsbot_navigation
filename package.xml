@@ -5,8 +5,9 @@
   <version>0.0.0</version>
   <description>Pilsbot perception and navigation: the OAK-D point cloud (perception.launch.py,
     cloud:=depth|stereo), mapping with rtabmap (mapping.launch.py, input:=depth|stereo),
-    localisation in a georeferenced map from GNSS, odometry and the IMU (localization.launch.py,
-    backend:=ekf), the Nav2 costmap configuration and a standalone local costmap
+    localisation in a georeferenced map from GNSS, odometry and the cameras or the IMU
+    (localization.launch.py, backend:=rtabmap|ekf), the Nav2 costmap configuration and a
+    standalone local costmap
     (local_costmap.launch.py), for the robot and the simulation.</description>
   <maintainer email="j.hackbarth@cubegaming.de">Johannes Hackbarth</maintainer>
   <license>TODO: License declaration</license>
