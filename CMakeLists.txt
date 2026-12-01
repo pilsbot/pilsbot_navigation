@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.8)
 project(pilsbot_navigation)
 
 find_package(ament_cmake REQUIRED)
+find_package(ament_cmake_python REQUIRED)
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
@@ -15,11 +16,20 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_local_costmap_launch test/test_local_costmap_launch.py)
   ament_add_pytest_test(test_costmaps_config test/test_costmaps_config.py)
   ament_add_pytest_test(test_mapping_launch test/test_mapping_launch.py)
+  ament_add_pytest_test(test_localization_launch test/test_localization_launch.py)
+  ament_add_pytest_test(test_track_heading test/test_track_heading.py)
+  # The heading initialiser and first_fix_datum as ROS nodes in the test
+  # process, each in its own namespace, against fake navsat_transform
+  # services.
+  ament_add_pytest_test(test_localization_nodes test/test_localization_nodes.py
+    TIMEOUT 120)
 
   # Headless Gazebo runs: the frame test (one per cloud:= pipeline), the
-  # costmap test and the mapping test (one per input:=). They skip
-  # themselves where Gazebo or pilsbot_simulation (or, for the mapping
-  # test, rtabmap) is missing. Label "gazebo":
+  # costmap test, the mapping test (one per input:=) and the localisation
+  # test (one per scenario). They skip themselves where Gazebo or
+  # pilsbot_simulation (or, for the mapping test, rtabmap; for the
+  # localisation test, robot_localization and citysim) is missing. Label
+  # "gazebo":
   # `colcon test --ctest-args -LE gazebo` leaves them out.
   find_package(ament_cmake_ros REQUIRED)
   find_package(launch_testing_ament_cmake REQUIRED)
@@ -39,10 +49,27 @@ if(BUILD_TESTING)
     RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
     TIMEOUT 2000
     LABELS "launch_test;gazebo")
+  # Three scenarios of about 50 to 60 s of sim time each in citysim_block
+  # without cameras, plus starting and stopping the sim three times.
+  add_launch_test(test/test_localization.launch.py
+    RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
+    TIMEOUT 1800
+    LABELS "launch_test;gazebo")
 endif()
 
 install(DIRECTORY launch config
   DESTINATION share/${PROJECT_NAME}/
+)
+
+# localization.launch.py's own nodes: the heading initialiser,
+# first_fix_datum and the GNSS guard (Python package pilsbot_navigation,
+# scripts as executables).
+ament_python_install_package(${PROJECT_NAME})
+install(PROGRAMS
+  scripts/heading_initialiser.py
+  scripts/first_fix_datum.py
+  scripts/gnss_odometry_guard.py
+  DESTINATION lib/${PROJECT_NAME}
 )
 
 ament_package()

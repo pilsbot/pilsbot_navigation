@@ -1,0 +1,7 @@
+# Site origin: Bremen Marktplatz, the default site and the origin of every
+# simulation world (citysim, citysim_block, flat: <spherical_coordinates>).
+# localization.launch.py site:=bremen_marktplatz; map is east-north from
+# here (x east, y north), in WGS84 degrees (spec pilsbot/pilsbot_vscode_ws#41).
+name: Bremen Marktplatz
+latitude: 53.0758
+longitude: 8.8072
