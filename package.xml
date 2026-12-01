@@ -6,7 +6,7 @@
   <description>Pilsbot perception and navigation: the OAK-D point cloud (perception.launch.py,
     cloud:=depth|stereo), mapping with rtabmap (mapping.launch.py, input:=depth|stereo),
     localisation in a georeferenced map from GNSS, odometry and the IMU (localization.launch.py,
-    backend:=ekf), the Nav2 costmap configuration and a standalone local costmap
+    backend:=ekf) and its bag replay (replay.launch.py), the Nav2 costmap configuration and a standalone local costmap
     (local_costmap.launch.py), for the robot and the simulation.</description>
   <maintainer email="j.hackbarth@cubegaming.de">Johannes Hackbarth</maintainer>
   <license>TODO: License declaration</license>
@@ -16,6 +16,8 @@
   <buildtool_depend>ament_cmake_python</buildtool_depend>
 
   <exec_depend>depth_image_proc</exec_depend>
+  <!-- replay.launch.py: foxglove_bridge shows the replay. -->
+  <exec_depend>foxglove_bridge</exec_depend>
   <!-- localization.launch.py's own nodes: the heading initialiser and first_fix_datum. -->
   <exec_depend>geographic_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
@@ -28,10 +30,18 @@
   <exec_depend>nav2_costmap_2d</exec_depend>
   <exec_depend>nav2_lifecycle_manager</exec_depend>
   <exec_depend>nav_msgs</exec_depend>
+  <!-- replay.launch.py: the current URDF (xacro, robot profile) and its frames; the
+       footprint test's robot profile. -->
+  <exec_depend>pilsbot_description</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>rclcpp_components</exec_depend>
   <exec_depend>rclpy</exec_depend>
+  <!-- replay.launch.py: ros2 bag play, reading a bag's topics, MCAP bags. -->
+  <exec_depend>ros2bag</exec_depend>
+  <exec_depend>rosbag2_py</exec_depend>
+  <exec_depend>rosbag2_storage_mcap</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
   <!-- localization.launch.py: ekf_node, navsat_transform_node and their services
        (ros-humble-robot-localization). -->
   <exec_depend>robot_localization</exec_depend>
@@ -41,7 +51,9 @@
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>spatio_temporal_voxel_layer</exec_depend>
   <exec_depend>stereo_image_proc</exec_depend>
+  <exec_depend>tf2_msgs</exec_depend>
   <exec_depend>tf2_ros_py</exec_depend>
+  <exec_depend>xacro</exec_depend>
 
   <test_depend>ackermann_msgs</test_depend>
   <test_depend>ament_cmake_pytest</test_depend>
@@ -52,11 +64,13 @@
   <!-- The localisation test's world. -->
   <test_depend>citysim</test_depend>
   <test_depend>launch_testing_ament_cmake</test_depend>
-  <!-- Its robot profile, for the footprint test. -->
-  <test_depend>pilsbot_description</test_depend>
+  <!-- The replay test bag's recorder: recording.yaml's topics. -->
+  <test_depend>pilsbot_bringup</test_depend>
   <test_depend>pilsbot_simulation</test_depend>
   <test_depend>python3-pytest</test_depend>
   <test_depend>ros_gz_sim</test_depend>
+  <test_depend>rosgraph_msgs</test_depend>
+  <test_depend>rosidl_runtime_py</test_depend>
   <test_depend>rtabmap_msgs</test_depend>
   <test_depend>sensor_msgs_py</test_depend>
 
