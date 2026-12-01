@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from launch_expansion import evaluate, expand as expand_launch_file, \
     merged_parameters  # noqa: E402, I100
-from pilsbot_navigation.bag_replay import BAG_TF, BAG_TF_STATIC, \
+from pilsbot_navigation.bag_replay import BAG_PREFIX, BAG_TF, BAG_TF_STATIC, \
     CLOCK_RATE  # noqa: E402
 
 PACKAGE = Path(__file__).resolve().parents[1]
@@ -34,6 +34,13 @@ NEW_BAG = {
 }
 OLD_BAG = {topic: kind for topic, kind in NEW_BAG.items()
            if topic not in ('/imu/data', '/gps/filtered', '/odometry/global')}
+# recording.yaml's commands group, as log_kohl.launch.py groups:=all records it.
+COMMANDS = {
+    '/joy': 'sensor_msgs/msg/Joy',
+    '/pilsbot_velocity_controller/cmd_vel': 'ackermann_msgs/msg/AckermannDriveStamped',
+    '/cmd/headlight': 'std_msgs/msg/Bool',
+    '/lighting/brake': 'std_msgs/msg/Bool',
+}
 
 
 def write_bag(path, topics):
@@ -56,6 +63,18 @@ def new_bag(tmp_path):
 @pytest.fixture
 def old_bag(tmp_path):
     return write_bag(tmp_path / 'old', OLD_BAG)
+
+
+@pytest.fixture
+def bag_with_commands(tmp_path):
+    return write_bag(tmp_path / 'commands', {**NEW_BAG, **COMMANDS})
+
+
+@pytest.fixture
+def no_domain(monkeypatch):
+    # The tests' own environment must not decide the domain warning.
+    monkeypatch.delenv('ROS_DOMAIN_ID', raising=False)
+    monkeypatch.delenv('ROS_LOCALHOST_ONLY', raising=False)
 
 
 class Launched:
@@ -98,15 +117,26 @@ class Launched:
         index = cmd.index(name)
         return cmd[index + 1:index + 1 + count]
 
-    def played_topics(self):
+    def play_list(self, name):
         _, cmd = self.player()
-        index = cmd.index('--topics')
-        topics = []
+        if name not in cmd:
+            return []
+        index = cmd.index(name)
+        values = []
         for part in cmd[index + 1:]:
             if part.startswith('--'):
                 break
-            topics.append(part)
-        return topics
+            values.append(part)
+        return values
+
+    def played_topics(self):
+        return self.play_list('--topics')
+
+    def player_remaps(self):
+        return dict(part.split(':=') for part in self.play_list('--remap'))
+
+    def executables(self):
+        return [node.node_executable for node in self.of_type(Node)]
 
     def messages(self):
         return [evaluate(self.context, action.msg) for action in self.of_type(LogInfo)]
@@ -134,9 +164,18 @@ def test_a_bag_without_what_the_localisation_needs_stops_the_launch(tmp_path, mi
 
 @pytest.mark.parametrize('name, value', [
     ('rate', '0'), ('rate', 'fast'), ('start_offset', '-3'), ('delay', '-1'),
-    ('exclude_topics', 'imu/data')])
+    ('exclude_topics', 'imu/data'),
+    ('foxglove_port', '0'), ('foxglove_port', '65536'), ('foxglove_port', '8765.9'),
+    ('foxglove_port', '8765.0'), ('foxglove_port', 'port'), ('foxglove_port', '')])
 def test_bad_values_stop_the_launch(new_bag, name, value):
     with pytest.raises(RuntimeError, match=name):
+        Launched(bag=str(new_bag), foxglove='true', **{name: value})
+
+
+@pytest.mark.parametrize('name, value', [
+    ('covariances', 'foxy'), ('recorded_epe', 'foxy'), ('commands', 'yes')])
+def test_choices_stop_the_launch(new_bag, name, value):
+    with pytest.raises(Exception, match=name):
         Launched(bag=str(new_bag), **{name: value})
 
 
@@ -184,9 +223,118 @@ def test_exclude_topics_leaves_the_imu_out_of_a_new_bag(new_bag):
 
 
 def test_the_bags_tf_goes_to_the_filter(new_bag):
-    remaps = Launched(bag=str(new_bag)).play_option('--remap', 2)
+    remaps = Launched(bag=str(new_bag)).player_remaps()
 
-    assert remaps == [f'/tf:={BAG_TF}', f'/tf_static:={BAG_TF_STATIC}']
+    assert remaps['/tf'] == BAG_TF
+    assert remaps['/tf_static'] == BAG_TF_STATIC
+
+
+# --- Commands to the robot ------------------------------------------------------------
+
+def test_commands_to_the_robot_are_not_played(bag_with_commands):
+    launched = Launched(bag=str(bag_with_commands))
+
+    assert set(launched.played_topics()) & set(COMMANDS) == set()
+    assert any('/joy' in message and 'commands' in message for message in launched.messages())
+
+
+def test_commands_true_plays_them_out_of_the_robots_reach(bag_with_commands):
+    launched = Launched(bag=str(bag_with_commands), commands='true')
+    remaps = launched.player_remaps()
+
+    assert set(COMMANDS) <= set(launched.played_topics())
+    for topic in COMMANDS:
+        assert remaps[topic] == f'{BAG_PREFIX}{topic}'
+
+
+# --- The covariances ------------------------------------------------------------------
+
+def controller_config():
+    from ament_index_python.packages import get_package_share_directory, \
+        PackageNotFoundError
+    import yaml
+    try:
+        share = Path(get_package_share_directory('pilsbot_control'))
+    except PackageNotFoundError:
+        pytest.skip('pilsbot_control is not installed')
+    config = yaml.safe_load((share / 'config' / 'acker_diff_controller.yaml').read_text())
+    return config['pilsbot_velocity_controller']['ros__parameters']
+
+
+def test_odometry_and_fixes_get_the_current_covariances_by_default(new_bag):
+    launched = Launched(bag=str(new_bag))
+    remaps = launched.player_remaps()
+    parameters = launched.parameters('bag_covariances.py')
+    controller = controller_config()
+
+    assert remaps['/odom'] == f'{BAG_PREFIX}/odom'
+    assert remaps['/fix'] == f'{BAG_PREFIX}/fix'
+    assert launched.remappings('bag_covariances.py') == {
+        'bag/odom': f'{BAG_PREFIX}/odom', 'bag/fix': f'{BAG_PREFIX}/fix',
+        'odom': '/odom', 'fix': '/fix'}
+    assert parameters['use_sim_time'] is True
+    assert parameters['twist_covariance_diagonal'] == \
+        pytest.approx(controller['twist_covariance_diagonal'])
+    assert parameters['pose_covariance_diagonal'] == \
+        pytest.approx(controller['pose_covariance_diagonal'])
+    # Every bag so far: nmea_navsat_driver's default epe.
+    assert parameters['recorded_epe'] == 'driver_default'
+
+
+def test_recorded_epe_passes_to_bag_covariances(new_bag):
+    launched = Launched(bag=str(new_bag), recorded_epe='current')
+
+    assert launched.parameters('bag_covariances.py')['recorded_epe'] == 'current'
+
+
+def test_covariances_recorded_plays_odometry_and_fixes_as_they_are(new_bag):
+    launched = Launched(bag=str(new_bag), covariances='recorded')
+    remaps = launched.player_remaps()
+
+    assert 'bag_covariances.py' not in launched.executables()
+    assert '/odom' not in remaps
+    assert '/fix' not in remaps
+    assert any('recorded covariances' in message for message in launched.messages())
+
+
+# --- Warnings -------------------------------------------------------------------------
+
+def test_a_start_offset_warns_of_the_static_frames_before_it(new_bag):
+    # Humble's player skips everything before the offset, /tf_static too.
+    messages = '\n'.join(Launched(bag=str(new_bag), start_offset='30').messages())
+
+    assert '/tf_static' in messages and 'start_offset' in messages
+
+
+def test_no_warning_of_static_frames_from_the_start(new_bag):
+    messages = '\n'.join(Launched(bag=str(new_bag)).messages())
+
+    assert 'start_offset' not in messages
+
+
+def test_the_default_domain_warns_that_the_robot_may_get_the_replay(new_bag, no_domain):
+    messages = '\n'.join(Launched(bag=str(new_bag)).messages())
+
+    assert 'ROS_DOMAIN_ID' in messages and 'ROS_LOCALHOST_ONLY' in messages
+
+
+@pytest.mark.parametrize('variable, value', [('ROS_DOMAIN_ID', '64'),
+                                             ('ROS_LOCALHOST_ONLY', '1')])
+def test_an_own_domain_does_not_warn(new_bag, no_domain, monkeypatch, variable, value):
+    monkeypatch.setenv(variable, value)
+
+    messages = '\n'.join(Launched(bag=str(new_bag)).messages())
+
+    assert 'ROS_LOCALHOST_ONLY' not in messages
+
+
+@pytest.mark.parametrize('value', ['0', ''])
+def test_domain_0_is_the_default_domain(new_bag, no_domain, monkeypatch, value):
+    monkeypatch.setenv('ROS_DOMAIN_ID', value)
+
+    messages = '\n'.join(Launched(bag=str(new_bag)).messages())
+
+    assert 'ROS_LOCALHOST_ONLY' in messages
 
 
 def test_rate_and_start_offset_pass_to_the_player(new_bag):
@@ -295,6 +443,8 @@ def test_foxglove_bridge_shows_the_replay_read_only(new_bag):
 
     assert parameters['use_sim_time'] is True
     assert parameters['port'] == 8790
+    assert Launched(bag=str(new_bag), foxglove='true', foxglove_port='65535') \
+        .parameters('foxglove_bridge')['port'] == 65535
     assert parameters['capabilities'] == ['connectionGraph', 'assets']
 
 
@@ -313,3 +463,5 @@ def test_the_test_bag_replays_with_the_imu():
     assert '/imu/data' in launched.played_topics()
     assert '/ground_truth/pilsbot' in launched.played_topics()
     assert launched.parameters('bag_tf_filter.py')['joint_states'] is True
+    # It holds the sim's drive commands: never played.
+    assert '/pilsbot_velocity_controller/cmd_vel' not in launched.played_topics()

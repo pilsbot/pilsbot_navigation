@@ -1,40 +1,52 @@
 # Replay test: replay.launch.py on a bag recorded in the sim, once per scenario.
 #
 # The bag (test/data/replay_citysim_block, recorded with
-# test/replay_fixture/record_fixture.launch.py) is a drive in citysim_block
-# with every topic of pilsbot_bringup's recording.yaml while
-# localization.launch.py backend:=ekf ran: /odom, /fix, /imu/data, /tf with
-# the controller's odom -> base_footprint and the EKF's map -> odom,
-# /tf_static, /joint_states, /robot_description, the localisation's
-# /gps/filtered and /odometry/global, and the ground truth
-# (/ground_truth/pilsbot, Gazebo's pose of the robot stamped with the sim
-# clock on arrival). The route: spawned heading west (the filter starts at
-# heading 0: its saddle point), 10 s standing, 27 m west, a 90 deg left turn
-# (steering set at standstill: pilsbot/pilsbot_simulation#22), 10 m south;
-# about 50 m of odometry.
+# test/replay_fixture/record_fixture.launch.py; or the bag named by
+# PILSBOT_REPLAY_BAG, which test_record_and_replay.py records in the test) is
+# a drive in citysim_block with every topic of pilsbot_bringup's
+# recording.yaml while localization.launch.py backend:=ekf ran: /odom, /fix,
+# /imu/data, /tf with the controller's odom -> base_footprint and the EKF's
+# map -> odom, /tf_static, /joint_states, /robot_description, the drive
+# commands, the localisation's /gps/filtered and /odometry/global, and the
+# ground truth (/ground_truth/pilsbot, Gazebo's pose of the robot stamped
+# with the sim clock on arrival). The route: spawned heading west (the
+# filter starts at heading 0: its saddle point), 10 s standing, 27 m west, a
+# 90 deg left turn (steering set at standstill:
+# pilsbot/pilsbot_simulation#22), 10 m south; about 50 m of odometry.
 #
-# Scenarios:
-# - new_bag: the bag as recorded (a new bag: with the IMU and the
-#   localisation's output).
-# - old_bag: a copy as an old bag looks after convert_legacy_bag (Foxy):
-#   no /imu/data, no localisation topics, no map -> odom, a /tf_static from
-#   an older URDF (no gps, no imu_link, front_camera_link elsewhere) with a
-#   frame the current URDF does not have (legacy_mount).
+# Each scenario replays a copy of it written in the test. In every copy the
+# bag's own map -> odom carries a mark (z = MAP_TO_ODOM_MARK; the replay's
+# EKF runs in 2D, z = 0), so the test tells it from the replay's.
+# - kohlfahrt_log: as recorded, the way a Kohlfahrt log from the Humble
+#   robot looks (with the IMU and the localisation's output).
+# - legacy_log: as a legacy log looks after the legacy-log converter
+#   (pilsbot_log_tools' convert_legacy_bag): no /imu/data, no localisation
+#   topics, no map -> odom; a /tf_static from an older URDF (no gps, no
+#   imu_link, front_camera_link elsewhere) with a frame the current URDF
+#   does not have (legacy_mount); and the covariances of the Foxy line:
+#   /odom with the Foxy controller's (yaw rate variance 1000) and /fix as
+#   nmea_navsat_driver publishes it without epe settings ((HDOP * 4 m)^2,
+#   an SBAS fix (HDOP * 0.1 m)^2).
+# - no_joint_states: as recorded without /joint_states: the URDF's moving
+#   frames come from the bag's /tf through bag_tf_filter.
 #
-# Each scenario replays the bag and checks: the estimate (map ->
-# base_footprint) against the recorded ground truth within the tolerances
-# agreed after the M3 spike (heading <= 10 deg, position <= 6 m from 25 m
-# driven on; pilsbot/pilsbot_navigation#8), the heading initialiser's one
-# reset, exactly one publisher of map -> odom (none of the bag's reach /tf),
+# Each scenario checks: the estimate (map -> base_footprint) against the
+# recorded ground truth within the tolerances agreed after the M3 spike
+# (heading <= 10 deg, position <= 6 m from 25 m driven on;
+# pilsbot/pilsbot_navigation#8), the heading initialiser's one reset,
+# exactly one publisher of map -> odom (none of the bag's reach /tf),
 # /odometry/global and /gps/filtered from the replay's own nodes only, the
-# replayed /odometry/global against the one recorded live (new_bag: within
-# 1 m and 3 deg), the current URDF's frames, the player's /clock, what the
-# player plays, and that it ends with the bag.
+# replayed /odometry/global against the one recorded live (with the IMU:
+# within 1 m and 3 deg), the current URDF's frames and moving joints, the
+# player's /clock, what the player plays (never the drive commands), the
+# current covariances on /odom and /fix, and that the player ends with the
+# bag.
 #
 # No Gazebo: it needs robot_localization, robot_state_publisher and
 # pilsbot_description (xacro), and takes about two minutes per scenario.
 import bisect
 import math
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -58,7 +70,7 @@ from rclpy.time import Time
 from rosgraph_msgs.msg import Clock
 import rosbag2_py
 from rosidl_runtime_py.utilities import get_message
-from sensor_msgs.msg import NavSatFix
+from sensor_msgs.msg import NavSatFix, NavSatStatus
 from std_msgs.msg import String
 import tf2_ros
 from tf2_msgs.msg import TFMessage
@@ -68,6 +80,9 @@ from sim_test_support import launch_file, NothingLeftBehind, \
     partition_actions  # noqa: E402, I100
 
 FIXTURE = Path(__file__).resolve().parent / 'data' / 'replay_citysim_block'
+# The bag the scenarios start from: the committed one, or one recorded in
+# the sim by test_record_and_replay.py.
+SOURCE_BAG = Path(os.environ.get('PILSBOT_REPLAY_BAG') or FIXTURE)
 GROUND_TRUTH = '/ground_truth/pilsbot'
 
 HEADING_TOLERANCE = math.radians(10.0)
@@ -77,13 +92,44 @@ CHECK_FROM = 25.0
 # The route is about 50 m; the replay must cover it.
 ROUTE_LENGTH = 45.0
 
-# The old bag's /tf_static: an older URDF's frames.
+# The legacy log's /tf_static: an older URDF's frames.
 OLD_FRONT_CAMERA_X = 9.9
 LEGACY_FRAME = 'legacy_mount'
 
+# The bag's own map -> odom carries this z (the replay's EKF: 0, two_d_mode).
+MAP_TO_ODOM_MARK = 1000.0
+
+# The legacy log's covariances: pilsbot_control's acker_diff_controller.yaml
+# on the Foxy line, and nmea_navsat_driver's (HDOP * epe)^2 with its default
+# epe (Foxy's u-blox.yaml set none): 4 m for a fix of its own, 0.1 m for an
+# SBAS fix. The legacy log's fixes are SBAS fixes from SBAS_FROM to
+# SBAS_UNTIL seconds into the bag (on the turn), all with HDOP LEGACY_HDOP.
+FOXY_POSE_COVARIANCE = [0.001, 0.001, 1e6, 1e6, 1e6, 1000.0]
+FOXY_TWIST_COVARIANCE = [0.001, 0.001, 1e6, 1e6, 1e6, 1000.0]
+FOXY_EPE = {NavSatStatus.STATUS_FIX: 4.0, NavSatStatus.STATUS_SBAS_FIX: 0.1}
+LEGACY_HDOP = 1.0
+SBAS_FROM, SBAS_UNTIL = 40.0, 60.0
+# What the localisation must get instead: acker_diff_controller.yaml today
+# (pilsbot/pilsbot_hw_ros#22) and the current epe (2.1 m, SBAS 1.7 m;
+# spec pilsbot_vscode_ws#41). The sim's /fix (DIAGONAL_KNOWN, 4.5 m^2) has no
+# HDOP in it and stays as it is.
+CURRENT_TWIST_COVARIANCE = [4e-4, 1e-4, 1e6, 1e6, 1e6, 1e-4]
+CURRENT_FIX_VARIANCE = {NavSatStatus.STATUS_FIX: (LEGACY_HDOP * 2.1) ** 2,
+                        NavSatStatus.STATUS_SBAS_FIX: (LEGACY_HDOP * 1.7) ** 2}
+SIM_FIX_VARIANCE = 4.5
+
+# The front axle's steering in the turn (left 0.11 rad in the recording).
+STEERING_IN_THE_TURN = 0.08
+
+COMMAND_TOPIC = '/pilsbot_velocity_controller/cmd_vel'
+
 SCENARIOS = {
-    'new_bag': {'imu': True, 'localization_in_bag': True},
-    'old_bag': {'imu': False, 'localization_in_bag': False},
+    'kohlfahrt_log': {'imu': True, 'localization_in_bag': True, 'joint_states': True,
+                      'legacy': False},
+    'legacy_log': {'imu': False, 'localization_in_bag': False, 'joint_states': True,
+                   'legacy': True},
+    'no_joint_states': {'imu': True, 'localization_in_bag': True, 'joint_states': False,
+                        'legacy': False},
 }
 
 # The replayed estimate against the one the localisation published live
@@ -99,8 +145,12 @@ PLAYBACK_TIMEOUT = 240.0
 SERVICE_TIMEOUT = 30.0
 
 PLAYER = '/rosbag2_player'
+# replay.launch.py plays the bag's /tf, /odom and /fix under this prefix (to
+# bag_tf_filter and bag_covariances).
+BAG_PREFIX = '/replay/bag'
+BAG_TF = BAG_PREFIX + '/tf'
 
-_old_bag_directory = None
+_scenario_bags = None  # the temporary directory of the scenarios' bags
 
 
 def replay_unavailable():
@@ -136,35 +186,71 @@ def read_messages(path, topics):
     return messages, last
 
 
-def old_transforms(topic, message):
-    """Turn /tf and /tf_static into an old bag's: no map -> odom, an older URDF's frames."""
+def diagonal_matrix(values):
+    matrix = [0.0] * (len(values) ** 2)
+    for i, value in enumerate(values):
+        matrix[i * (len(values) + 1)] = value
+    return matrix
+
+
+def scenario_transforms(topic, message, legacy):
+    """
+    Mark the bag's map -> odom; for a legacy log, drop it and use an older URDF's statics.
+
+    Returns the message, or None when nothing is left in it.
+    """
     kept = []
     for transform in message.transforms:
         pair = (transform.header.frame_id, transform.child_frame_id)
         if pair == ('map', 'odom'):
-            continue
-        if topic == '/tf_static':
+            if legacy:
+                continue
+            transform.transform.translation.z = MAP_TO_ODOM_MARK
+        if legacy and topic == '/tf_static':
             if transform.child_frame_id in ('gps', 'imu_link'):
                 continue
             if transform.child_frame_id == 'front_camera_link':
                 transform.transform.translation.x = OLD_FRONT_CAMERA_X
         kept.append(transform)
-    if topic == '/tf_static':
-        legacy = TransformStamped()
-        legacy.header.stamp = message.transforms[0].header.stamp
-        legacy.header.frame_id = 'base_link'
-        legacy.child_frame_id = LEGACY_FRAME
-        legacy.transform.translation.z = 0.7
-        legacy.transform.rotation.w = 1.0
-        kept.append(legacy)
-    return TFMessage(transforms=kept)
+    if legacy and topic == '/tf_static':
+        mount = TransformStamped()
+        mount.header.stamp = message.transforms[0].header.stamp
+        mount.header.frame_id = 'base_link'
+        mount.child_frame_id = LEGACY_FRAME
+        mount.transform.translation.z = 0.7
+        mount.transform.rotation.w = 1.0
+        kept.append(mount)
+    return TFMessage(transforms=kept) if kept else None
 
 
-def write_old_bag(output):
-    """Copy the fixture as an old bag (see the header) into output."""
-    dropped = {'/imu/data', '/gps/filtered', '/odometry/global'}
+def legacy_odometry(message):
+    """Give the odometry the Foxy controller's covariances."""
+    message.pose.covariance = diagonal_matrix(FOXY_POSE_COVARIANCE)
+    message.twist.covariance = diagonal_matrix(FOXY_TWIST_COVARIANCE)
+    return message
+
+
+def legacy_fix(message, seconds_into_bag):
+    """Turn the fix into one as nmea_navsat_driver publishes a GGA fix with its default epe."""
+    sbas = SBAS_FROM <= seconds_into_bag < SBAS_UNTIL
+    message.status.status = NavSatStatus.STATUS_SBAS_FIX if sbas else NavSatStatus.STATUS_FIX
+    epe = FOXY_EPE[message.status.status]
+    message.position_covariance = diagonal_matrix(
+        [(LEGACY_HDOP * epe) ** 2, (LEGACY_HDOP * epe) ** 2, (2 * LEGACY_HDOP * 2 * epe) ** 2])
+    message.position_covariance_type = NavSatFix.COVARIANCE_TYPE_APPROXIMATED
+    return message
+
+
+def write_scenario_bag(scenario, output):
+    """Copy SOURCE_BAG as the scenario's bag (see the header) into output."""
+    legacy = SCENARIOS[scenario]['legacy']
+    dropped = set()
+    if legacy:
+        dropped |= {'/imu/data', '/gps/filtered', '/odometry/global'}
+    if not SCENARIOS[scenario]['joint_states']:
+        dropped.add('/joint_states')
     reader = rosbag2_py.SequentialReader()
-    reader.open(rosbag2_py.StorageOptions(uri=str(FIXTURE), storage_id=''),
+    reader.open(rosbag2_py.StorageOptions(uri=str(SOURCE_BAG), storage_id=''),
                 rosbag2_py.ConverterOptions('cdr', 'cdr'))
     writer = rosbag2_py.SequentialWriter()
     writer.open(rosbag2_py.StorageOptions(uri=str(output), storage_id='mcap'),
@@ -172,16 +258,23 @@ def write_old_bag(output):
     for topic in reader.get_all_topics_and_types():
         if topic.name not in dropped:
             writer.create_topic(topic)
+    first = None
     while reader.has_next():
         topic, data, t = reader.read_next()
+        first = t if first is None else first
         if topic in dropped:
             continue
         if topic in ('/tf', '/tf_static'):
-            message = old_transforms(topic, deserialize_message(data, TFMessage))
-            if not message.transforms:
+            message = scenario_transforms(topic, deserialize_message(data, TFMessage), legacy)
+            if message is None:
                 continue
             data = serialize_message(message)
-        elif topic == '/robot_description':
+        elif legacy and topic == '/odom':
+            data = serialize_message(legacy_odometry(deserialize_message(data, Odometry)))
+        elif legacy and topic == '/fix':
+            data = serialize_message(legacy_fix(deserialize_message(data, NavSatFix),
+                                                (t - first) * 1e-9))
+        elif legacy and topic == '/robot_description':
             old = deserialize_message(data, String)
             old.data = old.data.replace('<link name="gps"/>', '') \
                 .replace('<link name="imu_link"/>', '')
@@ -191,13 +284,13 @@ def write_old_bag(output):
 
 
 def scenario_bag(scenario):
-    global _old_bag_directory
-    if scenario == 'new_bag':
-        return FIXTURE
-    if _old_bag_directory is None:
-        _old_bag_directory = tempfile.TemporaryDirectory(prefix='pilsbot_old_bag_')
-        write_old_bag(Path(_old_bag_directory.name) / 'old_bag')
-    return Path(_old_bag_directory.name) / 'old_bag'
+    global _scenario_bags
+    if _scenario_bags is None:
+        _scenario_bags = tempfile.TemporaryDirectory(prefix='pilsbot_replay_test_')
+    path = Path(_scenario_bags.name) / scenario
+    if not path.exists():
+        write_scenario_bag(scenario, path)
+    return path
 
 
 @launch_testing.parametrize('scenario', list(SCENARIOS))
@@ -230,13 +323,13 @@ class Recorded:
     """
     What the scenario's bag holds, and what the localisation estimated live.
 
-    Ground truth, odometry distance and map -> odom from the scenario's bag;
-    the estimate the localisation published live in the sim from the test
-    bag (its /odometry/global).
+    Ground truth and odometry distance from the scenario's bag; the
+    estimate the localisation published live in the sim from the bag the
+    scenario's is a copy of (its /odometry/global).
     """
 
     def __init__(self, path):
-        messages, self.end_ns = read_messages(path, {GROUND_TRUTH, '/odom', '/tf'})
+        messages, self.end_ns = read_messages(path, {GROUND_TRUTH, '/odom'})
         # Ground truth: stamped on arrival in the sim (its stamp is the sim
         # time it arrived at the driver), sorted by stamp.
         self.truth = sorted(
@@ -255,12 +348,7 @@ class Recorded:
             last = (x, y)
             self.driven_stamps.append(stamp)
             self.driven.append(total)
-        # The recording's own map -> odom: (stamp, x, y) of each.
-        self.map_to_odom = {
-            (stamp_ns(t.header.stamp), t.transform.translation.x, t.transform.translation.y)
-            for topic, _, m in messages if topic == '/tf' for t in m.transforms
-            if (t.header.frame_id, t.child_frame_id) == ('map', 'odom')}
-        live, _ = read_messages(FIXTURE, {'/odometry/global'})
+        live, _ = read_messages(SOURCE_BAG, {'/odometry/global'})
         self.live = sorted((stamp_ns(m.header.stamp), m.pose.pose.position.x,
                             m.pose.pose.position.y, yaw_of(m.pose.pose.orientation))
                            for _, _, m in live)
@@ -307,7 +395,11 @@ class TestReplay(unittest.TestCase):
         cls.set_poses = []
         cls.global_odometry = []  # (stamp ns, x, y, yaw)
         cls.filtered_fixes = 0
-        cls.map_to_odom = []
+        cls.map_to_odom = []  # (stamp ns, x, y, z) on /tf
+        cls.played_map_to_odom = 0  # the bag's (marked) map -> odom played to the filter
+        cls.steering = 0.0  # the largest steering angle on /tf [rad]
+        cls.odom_twist_covariances = set()  # twist covariance diagonals on /odom
+        cls.fix_variances = set()  # (status, east variance) on /fix
         cls.links = {'/tf': set(), '/tf_static': set()}
         cls.publishers = None  # sampled during playback
         cls.estimates = []  # (driven, position error, heading error, stamp ns)
@@ -321,6 +413,9 @@ class TestReplay(unittest.TestCase):
             TFMessage, '/tf_static', lambda m: cls.on_tf('/tf_static', m),
             QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE,
                        durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        cls.node.create_subscription(TFMessage, BAG_TF, cls.on_bag_tf, 100)
+        cls.node.create_subscription(Odometry, '/odom', cls.on_odom, 50)
+        cls.node.create_subscription(NavSatFix, '/fix', cls.on_fix, 10)
         cls.node.create_subscription(PoseWithCovarianceStamped, '/set_pose',
                                      cls.set_poses.append, 10)
         cls.node.create_subscription(Odometry, '/odometry/global', cls.on_global_odometry, 10)
@@ -344,7 +439,27 @@ class TestReplay(unittest.TestCase):
                 cls.links[topic].add((parent, child))
             if (parent, child) == ('map', 'odom'):
                 cls.map_to_odom.append((stamp_ns(t.header.stamp), t.transform.translation.x,
-                                        t.transform.translation.y))
+                                        t.transform.translation.y,
+                                        t.transform.translation.z))
+            if (parent, child) == ('steering_axle', 'front_axle'):
+                cls.steering = max(cls.steering, abs(yaw_of(t.transform.rotation)))
+
+    @classmethod
+    def on_bag_tf(cls, message):
+        for t in message.transforms:
+            if (t.header.frame_id.lstrip('/'), t.child_frame_id.lstrip('/')) == \
+                    ('map', 'odom') and t.transform.translation.z == MAP_TO_ODOM_MARK:
+                cls.played_map_to_odom += 1
+
+    @classmethod
+    def on_odom(cls, message):
+        cls.odom_twist_covariances.add(
+            tuple(round(message.twist.covariance[i * 7], 9) for i in range(6)))
+
+    @classmethod
+    def on_fix(cls, message):
+        cls.fix_variances.add((message.status.status,
+                               round(message.position_covariance[0], 6)))
 
     @classmethod
     def on_global_odometry(cls, message):
@@ -400,7 +515,9 @@ class TestReplay(unittest.TestCase):
                 topic: self.publishers_of(topic)
                 for topic in ['/clock', '/tf', '/tf_static', '/odometry/global',
                               '/gps/filtered', '/robot_description', '/imu/data', '/odom',
-                              '/fix', '/joint_states', GROUND_TRUTH]}
+                              '/fix', '/joint_states', GROUND_TRUTH, COMMAND_TOPIC,
+                              BAG_PREFIX + COMMAND_TOPIC, BAG_PREFIX + '/odom',
+                              BAG_PREFIX + '/fix']}
 
     def test_0_the_estimate_follows_the_recorded_ground_truth(self, scenario):
         recorded = self.recorded(scenario)
@@ -461,19 +578,18 @@ class TestReplay(unittest.TestCase):
                         HEADING_TOLERANCE)
 
     def test_2_the_replays_ekf_alone_publishes_map_to_odom(self, scenario):
-        recorded = self.recorded(scenario)
-
         self.assertEqual(self.links, {'/tf': {('map', 'odom')}, '/tf_static': set()},
                          'transforms with map, or into odom')
         self.assertGreater(len(self.map_to_odom), 100, 'too few map -> odom on /tf')
         if SCENARIOS[scenario]['localization_in_bag']:
-            self.assertGreater(len(recorded.map_to_odom), 100,
-                               'the bag has no map -> odom of its own to leave out')
-        # None of the bag's own map -> odom reached /tf: the replay's EKF
-        # computes its own, never the recording's exact stamp and values.
-        replayed = set(self.map_to_odom)
-        self.assertEqual(replayed & recorded.map_to_odom, set(),
-                         'map -> odom from the bag on /tf')
+            # The player played the bag's own map -> odom to the filter ...
+            self.assertGreater(self.played_map_to_odom, 100,
+                               'the bag\'s map -> odom was not played to bag_tf_filter')
+        # ... and none of it reached /tf: every map -> odom there is the
+        # replay's EKF's (2D: z = 0), none carries the bag's mark.
+        marked = [entry for entry in self.map_to_odom if entry[3] == MAP_TO_ODOM_MARK]
+        self.assertEqual(marked, [], 'map -> odom from the bag on /tf')
+        self.assertEqual({entry[3] for entry in self.map_to_odom}, {0.0})
         tf_publishers = self.publishers['/tf']
         self.assertIn('/ekf_filter_node', tf_publishers)
         self.assertIn('/bag_tf_filter', tf_publishers)
@@ -489,14 +605,25 @@ class TestReplay(unittest.TestCase):
     def test_4_the_player_plays_the_robots_topics_and_the_clock(self, scenario):
         publishers = self.publishers
         self.assertEqual(publishers['/clock'], {PLAYER})
-        for topic in ['/odom', '/fix', '/joint_states', GROUND_TRUTH]:
-            self.assertEqual(publishers[topic], {PLAYER}, topic)
+        self.assertEqual(publishers[GROUND_TRUTH], {PLAYER})
+        # /odom and /fix through bag_covariances (the current covariances).
+        for topic in ['/odom', '/fix']:
+            self.assertEqual(publishers[BAG_PREFIX + topic], {PLAYER}, topic)
+            self.assertEqual(publishers[topic], {'/bag_covariances'}, topic)
         self.assertEqual(publishers['/robot_description'], {'/robot_state_publisher'})
         self.assertNotIn(PLAYER, publishers['/tf_static'])
-        if SCENARIOS[scenario]['imu']:
-            self.assertEqual(publishers['/imu/data'], {PLAYER})
-        else:
-            self.assertEqual(publishers['/imu/data'], set())
+        self.assertEqual(publishers['/imu/data'],
+                         {PLAYER} if SCENARIOS[scenario]['imu'] else set())
+        self.assertEqual(publishers['/joint_states'],
+                         {PLAYER} if SCENARIOS[scenario]['joint_states'] else set())
+
+    def test_4_the_drive_commands_are_not_played(self, scenario):
+        # The bag holds the commands the route was driven with; played, they
+        # would drive a robot on the same ROS_DOMAIN_ID.
+        recorded, _ = read_messages(scenario_bag(scenario), {COMMAND_TOPIC})
+        self.assertGreater(len(recorded), 100, 'the bag has no drive commands')
+        self.assertEqual(self.publishers[COMMAND_TOPIC], set())
+        self.assertEqual(self.publishers[BAG_PREFIX + COMMAND_TOPIC], set())
 
     def lookup(self, parent, child):
         self.assertTrue(self.spin_until(
@@ -514,12 +641,17 @@ class TestReplay(unittest.TestCase):
         # not where the old bag's /tf_static put it.
         self.assertEqual(self.lookup('front_frame_bar', 'front_camera_link'),
                          (0.01, 0.0, 0.0))
-        # The moving joints: robot_state_publisher from the bag's /joint_states.
+        # The moving joints: robot_state_publisher from the bag's
+        # /joint_states, or (no_joint_states) the bag's /tf through
+        # bag_tf_filter. They follow the drive: the front axle steers in the
+        # turn.
         self.lookup('steering_axle', 'front_axle')
         self.lookup('odom', 'base_footprint')
+        self.assertGreater(self.steering, STEERING_IN_THE_TURN,
+                           f'{scenario}: the front axle never steered')
 
     def test_6_the_estimate_is_the_one_recorded_live(self, scenario):
-        # Without the IMU (old_bag) the EKF has less to fuse than it had
+        # Without the IMU (legacy_log) the EKF has less to fuse than it had
         # live: compared and logged, with the ground-truth tolerances.
         recorded = self.recorded(scenario)
         pairs = []
@@ -545,9 +677,24 @@ class TestReplay(unittest.TestCase):
             self.assertLessEqual(heading, HEADING_TOLERANCE)
 
     def test_7_the_bags_own_static_frames_are_kept(self, scenario):
-        if scenario != 'old_bag':
-            self.skipTest('only the old bag has a frame the URDF does not have')
+        if not SCENARIOS[scenario]['legacy']:
+            self.skipTest('only the legacy log has a frame the URDF does not have')
         self.assertEqual(self.lookup('base_link', LEGACY_FRAME), (0.0, 0.0, 0.7))
+
+    def test_8_the_localisation_gets_the_current_covariances(self, scenario):
+        # /odom: the controller's twist covariance today, whatever the bag's.
+        self.assertEqual(len(self.odom_twist_covariances), 1, self.odom_twist_covariances)
+        [twist] = self.odom_twist_covariances
+        self.assertEqual(list(twist), pytest.approx(CURRENT_TWIST_COVARIANCE))
+        if SCENARIOS[scenario]['legacy']:
+            # nmea_navsat_driver's fixes with the current epe: a fix of its
+            # own 2.1 m, an SBAS fix 1.7 m (not 0.1 m), times the HDOP.
+            expected = {(status, round(variance, 6))
+                        for status, variance in CURRENT_FIX_VARIANCE.items()}
+        else:
+            # The sim's relay: its own covariance, no HDOP in it.
+            expected = {(NavSatStatus.STATUS_FIX, SIM_FIX_VARIANCE)}
+        self.assertEqual(self.fix_variances, expected)
 
 
 @launch_testing.post_shutdown_test()

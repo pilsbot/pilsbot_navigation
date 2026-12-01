@@ -206,3 +206,16 @@ def test_the_drops_are_counted_per_transform(ros):
     assert spin_until(executor, lambda: node.dropped.get(('odom_raw', 'base_link')) == 3)
 
     assert node.dropped[('map', 'odom')] == 3
+
+
+def test_frames_with_and_without_a_leading_slash_are_one_transform(ros):
+    # TransformFilter strips the slash; so do the counts and the first-drop log.
+    context, executor, namespace = ros
+    node, player = start(context, executor, namespace)
+
+    player.bag_tf.publish(TFMessage(transforms=[transform('/map', '/odom'),
+                                                transform('map', 'odom'),
+                                                transform('/base_link', 'gps')]))
+    assert spin_until(executor, lambda: sum(node.dropped.values()) == 3)
+
+    assert dict(node.dropped) == {('map', 'odom'): 2, ('base_link', 'gps'): 1}

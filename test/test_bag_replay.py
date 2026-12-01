@@ -11,7 +11,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pilsbot_navigation import bag_replay  # noqa: E402, I100
-from pilsbot_navigation.bag_replay import Bag, BAG_TF, BAG_TF_STATIC, \
+from pilsbot_navigation.bag_replay import Bag, BAG_PREFIX, BAG_TF, BAG_TF_STATIC, \
     LOCALIZATION_TOPICS, TransformFilter  # noqa: E402
 
 FIXTURE = Path(__file__).resolve().parent / 'data' / 'replay_citysim_block'
@@ -99,6 +99,53 @@ def test_what_the_replay_publishes_itself_is_not_played(topic):
     assert topic not in bag_replay.played_topics(bag({**NEW_BAG_TOPICS, topic: 'x/msg/Y'}))
 
 
+@pytest.mark.parametrize('topic', [
+    # recording.yaml's commands group
+    '/joy', '/pilsbot_velocity_controller/cmd_vel', '/pilsbot_velocity_controller/cmd_vel_out',
+    '/cmd/headlight', '/cmd/turn_left', '/cmd/flash', '/lighting/indicator/left',
+    '/lighting/party',
+    # and what a bag recorded with -a may have: other drive commands, the
+    # gamepad's rumble and LEDs, new lights
+    '/cmd_vel', '/cmd_vel_unstamped', '/pilsbot_velocity_controller/cmd_vel_unstamped',
+    '/joy/set_feedback', '/cmd/hazard', '/lighting/fog',
+])
+def test_commands_to_the_robot_are_not_played(topic):
+    # The desktop and the robot share the default ROS_DOMAIN_ID on the same
+    # LAN: a played command would drive the robot or switch its lights.
+    assert bag_replay.is_command(topic)
+    assert topic not in bag_replay.played_topics(bag({**NEW_BAG_TOPICS, topic: 'x/msg/Y'}))
+
+
+@pytest.mark.parametrize('topic', ['/odom', '/fix', '/imu/data', '/joint_states',
+                                   '/dynamic_joint_states', '/rosout', '/joystick_status',
+                                   '/lighting_status', '/commands_seen'])
+def test_what_only_looks_like_a_command_is_not_one(topic):
+    assert not bag_replay.is_command(topic)
+
+
+def test_commands_true_plays_the_commands_under_the_bag_prefix():
+    # To look at them in Foxglove, out of reach of the robot's nodes.
+    topics = {**NEW_BAG_TOPICS, '/joy': 'sensor_msgs/msg/Joy',
+              '/pilsbot_velocity_controller/cmd_vel': 'ackermann_msgs/msg/AckermannDriveStamped'}
+
+    played = bag_replay.played_topics(bag(topics), commands=True)
+    remaps = bag_replay.player_remaps(played, commands=True)
+
+    assert '/joy' in played
+    assert remaps['/joy'] == f'{BAG_PREFIX}/joy'
+    assert remaps['/pilsbot_velocity_controller/cmd_vel'] == \
+        f'{BAG_PREFIX}/pilsbot_velocity_controller/cmd_vel'
+    assert '/joy' not in bag_replay.player_remaps(played, commands=False)
+
+
+def test_skipped_commands_are_named():
+    topics = {**NEW_BAG_TOPICS, '/joy': 'sensor_msgs/msg/Joy'}
+
+    assert '/joy' in bag_replay.skipped_topics(bag(topics))
+    assert '/joy' not in bag_replay.skipped_topics(bag(topics), commands=True)
+    assert bag_replay.command_topics(bag(topics)) == ['/joy']
+
+
 def test_everything_else_in_the_bag_is_played():
     assert bag_replay.played_topics(bag()) == sorted([
         '/tf', '/tf_static', '/joint_states', '/dynamic_joint_states', '/odom', '/rosout',
@@ -174,12 +221,25 @@ def command(**overrides):
     arguments = {'bag': bag(), 'topics': ['/fix', '/odom', '/tf', '/tf_static'],
                  'rate': 1.0, 'start_offset': 0.0}
     arguments.update(overrides)
+    arguments.setdefault('remaps', bag_replay.player_remaps(arguments['topics']))
     return bag_replay.play_command(**arguments)
 
 
 def option(cmd, name, count=1):
     index = cmd.index(name)
     return cmd[index + 1:index + 1 + count]
+
+
+def remap_option(cmd):
+    """Return the --remap option's from:=to pairs as a dict."""
+    index = cmd.index('--remap')
+    pairs = {}
+    for part in cmd[index + 1:]:
+        if part.startswith('--'):
+            break
+        source, target = part.split(':=')
+        pairs[source] = target
+    return pairs
 
 
 def test_the_player_publishes_the_clock_from_the_bags_time():
@@ -195,10 +255,31 @@ def test_the_player_plays_only_the_chosen_topics():
 
 
 def test_the_bags_tf_is_played_to_the_filter():
-    cmd = command()
-    remaps = option(cmd, '--remap', 2)
+    remaps = remap_option(command())
 
-    assert remaps == [f'/tf:={BAG_TF}', f'/tf_static:={BAG_TF_STATIC}']
+    assert remaps['/tf'] == BAG_TF
+    assert remaps['/tf_static'] == BAG_TF_STATIC
+
+
+def test_the_bags_odometry_and_fixes_are_played_to_bag_covariances():
+    # It publishes /odom and /fix with the current covariances.
+    remaps = remap_option(command())
+
+    assert remaps['/odom'] == f'{BAG_PREFIX}/odom'
+    assert remaps['/fix'] == f'{BAG_PREFIX}/fix'
+
+
+def test_with_the_recorded_covariances_odometry_and_fixes_are_played_as_they_are():
+    topics = ['/fix', '/odom', '/tf', '/tf_static']
+    remaps = remap_option(command(remaps=bag_replay.player_remaps(topics, covariances=False)))
+
+    assert '/odom' not in remaps
+    assert '/fix' not in remaps
+    assert remaps['/tf'] == BAG_TF
+
+
+def test_without_remaps_there_is_no_remap_option():
+    assert '--remap' not in command(remaps={})
 
 
 def test_the_rate_and_start_offset_pass_through():
@@ -395,6 +476,22 @@ def test_the_recorded_localisation_group_is_not_played():
     assert set(group) <= set(LOCALIZATION_TOPICS)
 
 
+def test_the_recorded_commands_group_is_never_played_under_its_names():
+    # The robot's drive commands, gamepad and lights: on the robot's
+    # ROS_DOMAIN_ID a replay would drive it (pilsbot/pilsbot_navigation#14).
+    group = recording_config()['groups']['commands']
+    recorded = {topic: 'x/msg/Y' for topic in group}
+
+    assert group
+    for topic in group:
+        assert bag_replay.is_command(topic), topic
+    assert set(bag_replay.played_topics(bag({**NEW_BAG_TOPICS, **recorded}))) & set(group) \
+        == set()
+    remaps = bag_replay.player_remaps(group, commands=True)
+    for topic in group:
+        assert remaps[topic] == f'{BAG_PREFIX}{topic}', topic
+
+
 def test_every_other_recorded_group_is_played_where_the_bag_has_it():
     groups = recording_config()['groups']
     recorded = {topic: 'x/msg/Y' for name, topics in groups.items() for topic in topics}
@@ -402,7 +499,7 @@ def test_every_other_recorded_group_is_played_where_the_bag_has_it():
     played = set(bag_replay.played_topics(bag(recorded)))
 
     for name, topics in groups.items():
-        if name == 'localization':
+        if name in ('localization', 'commands'):
             continue
         for topic in topics:
             assert topic in played or topic == '/robot_description', (name, topic)

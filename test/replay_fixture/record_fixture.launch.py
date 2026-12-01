@@ -10,11 +10,14 @@ driving its route, and `ros2 bag record` of every topic of pilsbot_bringup's
 recording.yaml (all groups, as `log_kohl.launch.py groups:=all` records on
 the robot) plus the ground truth. The bag's message times are sim time
 (--use-sim-time), as a robot bag's are the robot's clock, and there is no
-/clock in it, as on the robot. The launch ends when the route is driven.
+/clock in it, as on the robot. The launch ends when the route driver
+exits, and logs its exit code ("the route driver exited with 0": the route
+is driven).
 
 Needs Gazebo Fortress, pilsbot_simulation, citysim, pilsbot_bringup and
-robot_localization; takes about two minutes. Regenerate the bag only when
-its topics or the sim change, and check the replay test against it.
+robot_localization; takes about two minutes. test_record_and_replay.py
+(label gazebo) records with it and runs the replay test on the new bag;
+regenerate the committed bag when its topics or the sim change.
 """
 from pathlib import Path
 import sys
@@ -22,7 +25,7 @@ import sys
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, EmitEvent, ExecuteProcess, \
-    IncludeLaunchDescription, OpaqueFunction, RegisterEventHandler
+    IncludeLaunchDescription, LogInfo, OpaqueFunction, RegisterEventHandler
 from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
@@ -66,7 +69,10 @@ def launch_setup(context):
         driver,
         RegisterEventHandler(OnProcessExit(
             target_action=driver,
-            on_exit=[EmitEvent(event=Shutdown(reason='route driven'))])),
+            on_exit=lambda event, context: [
+                LogInfo(msg=f'the route driver exited with {event.returncode}'),
+                EmitEvent(event=Shutdown(reason=f'route driver exited with '
+                                                f'{event.returncode}'))])),
     ]
 
 
