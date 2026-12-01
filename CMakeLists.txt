@@ -23,6 +23,16 @@ if(BUILD_TESTING)
   # services.
   ament_add_pytest_test(test_localization_nodes test/test_localization_nodes.py
     TIMEOUT 120)
+  # The bag replay: which topics and transforms it plays (no ROS graph),
+  # replay.launch.py expanded for bags written in the test, bag_tf_filter
+  # as a node in the test process, and the covariances it replays with
+  # (rules, and bag_covariances as a node).
+  ament_add_pytest_test(test_bag_replay test/test_bag_replay.py)
+  ament_add_pytest_test(test_replay_launch test/test_replay_launch.py)
+  ament_add_pytest_test(test_bag_tf_filter_node test/test_bag_tf_filter_node.py
+    TIMEOUT 120)
+  ament_add_pytest_test(test_bag_covariances test/test_bag_covariances.py
+    TIMEOUT 120)
 
   # Headless Gazebo runs: the frame test (one per cloud:= pipeline), the
   # costmap test, the mapping test (one per input:=) and the localisation
@@ -55,6 +65,21 @@ if(BUILD_TESTING)
     RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
     TIMEOUT 1800
     LABELS "launch_test;gazebo")
+  # The replay test: replay.launch.py on the bag in test/data (recorded in
+  # the sim), as a Kohlfahrt log from the Humble robot, as a converted
+  # legacy log and without /joint_states. No Gazebo; the bag plays 83 s per scenario. It skips
+  # itself where robot_localization, robot_state_publisher or
+  # pilsbot_description is missing.
+  add_launch_test(test/test_replay.launch.py
+    RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
+    TIMEOUT 1200
+    LABELS "launch_test")
+  # Record and replay: records a new bag in the sim with
+  # test/replay_fixture/record_fixture.launch.py and runs the replay test on
+  # it. About two minutes to record, three scenarios to replay.
+  ament_add_ros_isolated_pytest_test(test_record_and_replay test/test_record_and_replay.py
+    TIMEOUT 2400)
+  set_tests_properties(test_record_and_replay PROPERTIES LABELS "gazebo")
 endif()
 
 install(DIRECTORY launch config
@@ -62,13 +87,16 @@ install(DIRECTORY launch config
 )
 
 # localization.launch.py's own nodes: the heading initialiser,
-# first_fix_datum and the GNSS guard (Python package pilsbot_navigation,
-# scripts as executables).
+# first_fix_datum and the GNSS guard; replay.launch.py's bag_tf_filter and
+# bag_covariances (Python package pilsbot_navigation, scripts as
+# executables).
 ament_python_install_package(${PROJECT_NAME})
 install(PROGRAMS
   scripts/heading_initialiser.py
   scripts/first_fix_datum.py
   scripts/gnss_odometry_guard.py
+  scripts/bag_tf_filter.py
+  scripts/bag_covariances.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

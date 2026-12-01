@@ -2,9 +2,9 @@
 
 Perception and navigation for Pilsbot: the OAK-D's point cloud, mapping
 with rtabmap, localisation in a georeferenced `map` from GNSS, odometry and
-the IMU, the Nav2 costmap configuration (`config/costmaps.yaml`) and a
-standalone local costmap. The same launch files run on the robot and in the
-simulation (`pilsbot_simulation`).
+the IMU (and its replay on recorded bags), the Nav2 costmap configuration
+(`config/costmaps.yaml`) and a standalone local costmap. The same launch
+files run on the robot and in the simulation (`pilsbot_simulation`).
 
 ## Point cloud: `perception.launch.py`
 
@@ -186,6 +186,132 @@ in the simulation `pilsbot_simulation`'s relay publishes the first two.
   2 m per axis); sidewalk-level precision needs rtabmap's map or the local
   costmap.
 
+## Bag replay: `replay.launch.py`
+
+```bash
+ROS_DOMAIN_ID=42 ros2 launch pilsbot_navigation replay.launch.py bag:=<bag directory or .mcap file>
+ros2 launch pilsbot_navigation replay.launch.py bag:=<bag> exclude_topics:=/imu/data  # without the IMU
+ros2 launch pilsbot_navigation replay.launch.py bag:=<bag> start_heading:=90 rate:=2.0
+```
+
+Runs `localization.launch.py backend:=ekf` on a recorded drive: a
+Kohlfahrt log from the Humble robot, or a legacy log after the legacy-log
+converter (a Kohlfahrt log with current frames, but no IMU). `ros2 bag
+play --clock` plays the bag with its own time as `/clock`, and every node
+runs with `use_sim_time`. `robot_state_publisher` publishes the **current**
+URDF (`hardware:=real`, `robot_profile`), its moving frames from the bag's
+`/joint_states`, so a legacy log gets the frames it lacks (`gps` for its
+`/fix`, `imu_link`). Kohlfahrt logs from `log_kohl.launch.py` work as
+recorded; MCAP or sqlite3, a bag directory or a single file.
+
+- **Not on the robot's domain.** The desktop and the robot use the default
+  `ROS_DOMAIN_ID` (0) on the same network, so a running robot would get the
+  replay's `/odom`, `/fix`, `/tf` and the rest. Start the replay with
+  another `ROS_DOMAIN_ID` or `ROS_LOCALHOST_ONLY=1`; on the default domain
+  the launch warns. **Commands to the robot** (recording.yaml's `commands`
+  group: `/pilsbot_velocity_controller/cmd_vel`, `/joy`, `/cmd/*`,
+  `/lighting/*`, and any `cmd_vel*` or `/joy/*` in a bag recorded with
+  `-a`) are never played under their names, on any domain: they would drive
+  the robot or switch its lights. `commands:=true` plays them under
+  `/replay/bag/...` (e.g. `/replay/bag/joy`), to look at.
+- **Exactly one publisher of each topic and frame.** The player leaves out
+  what the replay publishes itself: the localisation's topics
+  (`/odometry/global`, `/gps/filtered`, `/odometry/gps`, `/set_pose`,
+  `/datum`, ... — recording.yaml's `localization` group and more, for bags
+  recorded with `-a`), `/robot_description` and `/clock`. It plays the
+  bag's `/tf` and `/tf_static` to **`bag_tf_filter`**, which drops `map` ->
+  `odom` (any transform into `odom` or into or out of `map`) and the current
+  URDF's frames, and passes on the rest: the controller's `odom` ->
+  `base_footprint`, and static frames the URDF does not have. Without
+  `/joint_states` in the bag, the URDF's moving frames (steering, wheels)
+  come from the bag's `/tf` instead.
+- **Today's covariances** (`covariances:=current`, the default). A bag's
+  `/odom` and `/fix` carry the covariances of the day they were recorded,
+  and the EKF weighs them by these. The player plays them to
+  **`bag_covariances`**, which publishes them on `/odom` and `/fix` with:
+  - the controller's covariances today (pilsbot_control's
+    `acker_diff_controller.yaml`, twist `[4e-4, 1e-4, 1e6, 1e6, 1e6,
+    1e-4]`). A legacy log has the Foxy line's `[0.001, 0.001, 1e6, 1e6,
+    1e6, 1000]`: with a yaw rate variance of 1000 and no IMU, the EKF turns
+    with the GNSS alone, and the estimate flipped by 180° in the replay
+    test's turn.
+  - the GNSS receiver's epe today: `nmea_navsat_driver`'s covariance is
+    (HDOP × epe)², with the epe of the fix quality. Every bag so far was
+    recorded with the driver's defaults (4 m, an SBAS fix 0.1 m: trusted to
+    10 cm); `bag_covariances` puts in today's 2.1 m and 1.7 m (spec
+    pilsbot_vscode_ws#41) and keeps the HDOP. **Bags recorded after
+    pilsbot/pilsbot_gnss_receiver#2 need `recorded_epe:=current`**: the
+    bag cannot show its epe, and the default would scale their fixes by
+    0.28 and their SBAS fixes by 289. The launch says which epe it assumes.
+    Fixes with a covariance of their own (`DIAGONAL_KNOWN`: the sim's
+    relay) stay as they are. So do fixes from a receiver that sends GST:
+    the driver then puts the receiver's standard deviations in place of
+    the epe, still times the HDOP and still `APPROXIMATED`, so
+    `bag_covariances` scales only fixes whose east, north and vertical
+    variances are an epe's 1 : 1 : 16. No bag so far has GST (the M8 does
+    not send it by default, the Foxy line's `u-blox.yaml` configured none).
+
+  `covariances:=recorded` plays both as recorded, e.g. to compare.
+- **With and without the IMU.** A Kohlfahrt log from the Humble robot has
+  `/imu/data` and the EKF fuses its yaw rate; a converted legacy log
+  (odometry and GNSS) replays without it, and the launch says so.
+  `exclude_topics:=/imu/data` replays a Kohlfahrt log from the Humble robot
+  without the IMU, to
+  compare. The launch stops with a message when the bag lacks `/tf`,
+  `/odom` or `/fix`.
+- **Legacy logs** (Foxy: sqlite3, Foxy's message definitions and frames,
+  the front axle's `odom_raw` -> `base_link`) must go through the
+  legacy-log converter first, pilsbot_bringup's `pilsbot_log_tools`:
+  `ros2 run pilsbot_log_tools convert_legacy_bag <legacy log> <new bag dir>`.
+  It writes MCAP with `odom` -> `base_footprint`, the URDF of its day and
+  `/dynamic_joint_states`. Convert from a copy: reading a WAL-mode sqlite3
+  bag writes next to it. `bag_tf_filter` warns when a bag hangs a URDF frame
+  below a frame the URDF does not have (`odom_raw` -> `base_link`): an
+  unconverted legacy log.
+- **`start_offset`.** Humble's player skips everything before the offset,
+  `/tf_static` too, which a legacy log (and each single file of a split
+  Kohlfahrt log) holds only at its start. The current URDF's frames come
+  from `robot_state_publisher` anyway; static frames it lacks (a sensor
+  mount of a legacy log) are then missing, and the launch warns. Replay
+  from the start to keep them. `log_kohl.launch.py`'s
+  `static_data_republisher` (ADR 0010) repeats `/tf_static` in Kohlfahrt
+  logs from the Humble robot only.
+- **Site.** The bag's fixes decide where the robot is in `map`, so the
+  site must be where the bag was recorded: `site:=<name or path>`, or
+  `datum:=first_fix`. Without `start_heading`, the heading is unknown for the
+  first 20 m (heading initialiser).
+- When the bag has played, the localisation keeps running until Ctrl-C.
+
+| Argument | Values | |
+|---|---|---|
+| `bag` | path, required | a bag directory, or a single `.mcap` or `.db3` file |
+| `rate` | default `1.0` | playback rate |
+| `start_offset` | default `0.0` | seconds into the bag to start at (see above) |
+| `delay` | default `2.0` | seconds before playback starts, so the localisation subscribes first |
+| `exclude_topics` | comma-separated | more topics not to play, e.g. `/imu/data` |
+| `covariances` | `current` (default), `recorded` | `/odom` and `/fix` with today's covariances, or as recorded |
+| `recorded_epe` | `driver_default` (default), `current` | the GNSS epe the bag was recorded with |
+| `commands` | `false` (default), `true` | play the commands to the robot under `/replay/bag` |
+| `robot_profile` | default `pilsbot` | robot profile for the URDF: a name in pilsbot_description, or a path |
+| `site`, `datum`, `start_heading` | as `localization.launch.py` | passed on |
+| `foxglove` | `true` (default), `false` | `foxglove_bridge`, read-only, in bag time |
+| `foxglove_port` | default `8765` | an integer 1..65535 |
+
+**In Foxglove** (connect to `ws://localhost:8765`, import pilsbot_bringup's
+`foxglove/pilsbot.json`):
+
+- The map panel shows the bag's raw fixes `/fix` (orange) beside the
+  replay's filtered position `/gps/filtered` (blue). Without
+  `start_heading`, the filtered position may be far off for the first 20 m;
+  after the heading initialiser's reset (`/set_pose`; the launch output
+  logs the fitted heading) it should follow the fixes within a few metres,
+  smoother than they are.
+- The 3D panel follows `base_footprint`. Set its display frame to `map` to
+  see the robot move in `map` once the EKF publishes `map` -> `odom`; add
+  `/odometry/global` (the EKF's pose and covariance) as a topic there.
+- The plots, `/odom` and the joint states are the bag's (`/odom` and
+  `/fix` with today's covariances, unless `covariances:=recorded`).
+
 ## Costmaps: `config/costmaps.yaml`
 
 Nav2's `global_costmap` and `local_costmap`, in Nav2's layout
@@ -243,6 +369,17 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   initialiser, `first_fix_datum` and `gnss_odometry_guard` as nodes in the
   test process, each in its own namespace, against fake `navsat_transform`
   services and topics.
+- `test/test_bag_replay.py`: what the bag replay plays and which of a bag's
+  transforms it drops (no ROS), and the contract with pilsbot_bringup's
+  `recording.yaml` (its `localization` group is never played, its
+  `commands` group never under its names).
+  `test/test_replay_launch.py`: what `replay.launch.py` starts for bags
+  written in the test (with and without the IMU, the commands or
+  `/joint_states`, missing `/fix`, ...; covariances, warnings, ports).
+  `test/test_bag_tf_filter_node.py`: `bag_tf_filter` as a node in the test
+  process. `test/test_bag_covariances.py`: the replay's covariances (the
+  controller's today, the epe of `nmea_navsat_driver`'s defaults and of
+  today), and `bag_covariances` as a node in the test process.
 - `test/test_costmaps_config.py`: `costmaps.yaml`'s frames, footprint (it
   holds the robot profile's wheels), observation sources and frustum.
 - `test/test_frame.launch.py` (label `gazebo`): the **frame test**. It starts
@@ -284,3 +421,31 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   origin within 0.1 m, `toLL` then `fromLL` must return within 1 mm, and
   only the EKF may give `odom` a parent. It also skips itself without
   `robot_localization` or `citysim`.
+- `test/test_replay.launch.py` (no Gazebo): the **replay test**, once per
+  scenario. `replay.launch.py` on `test/data/replay_citysim_block`, a drive
+  recorded in `citysim_block` with every topic of `recording.yaml` while the
+  localisation ran (heading west, 27 m, a left turn, 10 m south; 3 MB), in
+  copies written in the test: as a Kohlfahrt log from the Humble robot (as
+  recorded), as a legacy log after the legacy-log converter (no
+  `/imu/data`, no localisation topics, no `map` -> `odom`, an older URDF's
+  `/tf_static`, the Foxy line's `/odom` covariances and
+  `nmea_navsat_driver`'s default epe on `/fix`, with an SBAS stretch and an
+  HDOP that changes every second), and without `/joint_states`. The estimate must stay
+  within 10° and 6 m of the recorded ground truth from 25 m on, and (with
+  the IMU) within 1 m and 3° of the `/odometry/global` recorded live; the
+  initialiser must reset once; `map` -> `odom`, `/odometry/global` and
+  `/gps/filtered` must come from the replay's nodes only, and none of the
+  bag's `map` -> `odom` (marked in the copies with z = 1000) may reach
+  `/tf`; the drive commands in the bag must not be played; `/odom` and
+  `/fix` must carry today's covariances; the robot's frames must be the
+  current URDF's, its front axle steering in the turn. About two minutes per
+  scenario. `PILSBOT_REPLAY_BAG=<bag>` runs it on another bag recorded the
+  same way.
+- `test/test_record_and_replay.py` (label `gazebo`): records a new bag with
+  `test/replay_fixture/record_fixture.launch.py` (the sim as in the
+  localisation test, `drive_route.py` driving the route, `ros2 bag record`
+  of `recording.yaml`'s topics and the ground truth) and runs the replay
+  test on it, so the recorder and the replay are checked against today's
+  sim, URDF, relay and controller. About ten minutes. The same launch file
+  records the committed bag again: `ros2 launch
+  test/replay_fixture/record_fixture.launch.py output:=<dir>`.
