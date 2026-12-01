@@ -1,8 +1,8 @@
 # The heading initialiser, first_fix_datum, gnss_odometry_guard and
 # rtabmap_map_offset as ROS nodes, in this process, against fake
-# navsat_transform (and rtabmap) services and topics. Each test runs the node in its own namespace, so a robot or sim
-# on the same ROS_DOMAIN_ID is not disturbed (the nodes use relative names;
-# the launch file remaps them).
+# navsat_transform (and rtabmap) services and topics. Each test runs the
+# node in its own namespace, so a robot or sim on the same ROS_DOMAIN_ID is
+# not disturbed (the nodes use relative names; the launch file remaps them).
 import math
 import os
 from pathlib import Path

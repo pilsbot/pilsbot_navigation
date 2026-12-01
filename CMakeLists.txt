@@ -18,11 +18,13 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_mapping_launch test/test_mapping_launch.py)
   ament_add_pytest_test(test_localization_launch test/test_localization_launch.py)
   ament_add_pytest_test(test_track_heading test/test_track_heading.py)
-  # The heading initialiser and first_fix_datum as ROS nodes in the test
-  # process, each in its own namespace, against fake navsat_transform
-  # services.
+  ament_add_pytest_test(test_rtabmap_origin test/test_rtabmap_origin.py)
+  ament_add_pytest_test(test_localization_scenarios test/test_localization_scenarios.py)
+  # The heading initialiser, first_fix_datum, gnss_odometry_guard and
+  # rtabmap_map_offset as ROS nodes in the test process, each in its own
+  # namespace, against fake navsat_transform (and rtabmap) services.
   ament_add_pytest_test(test_localization_nodes test/test_localization_nodes.py
-    TIMEOUT 120)
+    TIMEOUT 180)
 
   # Headless Gazebo runs: the frame test (one per cloud:= pipeline), the
   # costmap test, the mapping test (one per input:=) and the localisation
@@ -49,11 +51,14 @@ if(BUILD_TESTING)
     RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
     TIMEOUT 2000
     LABELS "launch_test;gazebo")
-  # Three scenarios of about 50 to 60 s of sim time each in citysim_block
-  # without cameras, plus starting and stopping the sim three times.
+  # Per backend and scenario (test/localization_scenarios.py) about 50 to 60
+  # s of sim time in citysim_block, plus starting and stopping the sim: five
+  # ekf runs without cameras at about real time (some 3 min each), four
+  # rtabmap runs with the cameras at about 0.2 of real time (some 9 min
+  # each).
   add_launch_test(test/test_localization.launch.py
     RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
-    TIMEOUT 1800
+    TIMEOUT 4200
     LABELS "launch_test;gazebo")
 endif()
 

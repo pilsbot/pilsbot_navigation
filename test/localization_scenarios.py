@@ -1,0 +1,112 @@
+# The localisation test's scenarios and tolerances (test_localization.launch.py),
+# one list for both backends: a scenario runs under every backend it names,
+# so a new route (e.g. a gentle turn once pilsbot/pilsbot_simulation#22 is
+# fixed, pilsbot/pilsbot_navigation#12) covers both at once.
+# test_localization_scenarios.py checks them without Gazebo.
+import math
+import os
+
+BACKENDS = ('rtabmap', 'ekf')
+
+# Agreed after the M3 spike (pilsbot/pilsbot_navigation#8 and #9, spec
+# pilsbot/pilsbot_vscode_ws#41): heading <= 10 deg and position <= 6 m from
+# 25 m driven on, where the EKF's heading initialiser has reset it (after
+# 20 m) and rtabmap's GNSS priors have long fixed its heading; with
+# start_heading (ekf only), the same from the start of the drive.
+HEADING_TOLERANCE = math.radians(10.0)
+POSITION_TOLERANCE = 6.0
+CHECK_FROM = 25.0
+FROM_LL_TOLERANCE = 0.1  # m, at 100 m from the origin
+ROUND_TRIP_TOLERANCE = 0.001  # m, toLL then fromLL
+
+# Steering angles at 1 m/s up to this (rad) do not run away
+# (pilsbot/pilsbot_simulation#22); turns are set while standing.
+MAX_STEERING = 0.111
+
+# Route phases: ('wait', seconds of sim time), ('straight', metres of
+# odometry), ('turn', degrees of odometry yaw, steering angle). The first
+# wait lets the controllers activate (hardware activator, 5 s) and the
+# estimate take in the first fixes. Spawn poses are on citysim_block's
+# roads, in Gazebo's world frame: east-north at the site origin like map.
+# start_heading: the localisation's start_heading:= (degrees), or None.
+SCENARIOS = {
+    # Heading east, the direction the EKF assumes: the spawn point of
+    # citysim and citysim_block, along the main road's southern lane.
+    'unknown_heading_0': {
+        'spawn': {'x': '-35.0', 'y': '-1.8', 'yaw': '0.0'},
+        'start_heading': None,
+        'route': [('wait', 10.0), ('straight', 40.0)],
+        'check_from': CHECK_FROM,
+        'backends': BACKENDS,
+    },
+    # Heading north on the north-south street (the spike's live90 and
+    # rtab3 runs).
+    'unknown_heading_90': {
+        'spawn': {'x': '-13.2', 'y': '-20.0', 'yaw': str(math.pi / 2)},
+        'start_heading': None,
+        'route': [('wait', 10.0), ('straight', 32.0)],
+        'check_from': CHECK_FROM,
+        'backends': BACKENDS,
+    },
+    # Heading west, the EKF starts at 0 (east): its saddle point, which the
+    # heading initialiser must resolve. Along the main road's northern lane.
+    'unknown_heading_180': {
+        'spawn': {'x': '20.0', 'y': '1.8', 'yaw': str(math.pi)},
+        'start_heading': None,
+        'route': [('wait', 10.0), ('straight', 40.0)],
+        'check_from': CHECK_FROM,
+        'backends': BACKENDS,
+    },
+    # Heading south (-90 deg) on the north-south street, driven the other
+    # way. No turn: the spike's main route (east, a -0.111 rad left turn,
+    # north) went wrong in all four runs of the EKF test: the steering ran
+    # away (pilsbot/pilsbot_simulation#22) or the robot kept turning after
+    # the turn. The initialiser's fit across a turn is covered by
+    # test_track_heading.py. Add a gentle turn once #22 is fixed
+    # (pilsbot/pilsbot_navigation#12).
+    'unknown_heading_minus_90': {
+        'spawn': {'x': '-13.2', 'y': '12.0', 'yaw': str(-math.pi / 2)},
+        'start_heading': None,
+        'route': [('wait', 10.0), ('straight', 32.0)],
+        'check_from': CHECK_FROM,
+        'backends': BACKENDS,
+    },
+    # Spawned heading north with start_heading:=90: no initialiser, the
+    # tolerances hold from the start of the drive. The standing before it
+    # is not compared: the EKF sits at map's origin until its first GNSS
+    # position. ekf only: rtabmap takes no start_heading.
+    'start_heading_90': {
+        'spawn': {'x': '-13.2', 'y': '-20.0', 'yaw': str(math.pi / 2)},
+        'start_heading': '90',
+        'route': [('wait', 10.0), ('straight', 32.0)],
+        'check_from': 0.0,
+        'backends': ('ekf',),
+    },
+}
+
+
+def selected(variable, known):
+    """Return the comma-separated names in an environment variable (all known if unset)."""
+    value = os.environ.get(variable, '').strip()
+    if not value:
+        return list(known)
+    names = [name.strip() for name in value.split(',') if name.strip()]
+    unknown = sorted(set(names) - set(known))
+    if unknown:
+        raise ValueError(f'{variable}: unknown {", ".join(unknown)} '
+                         f'(known: {", ".join(known)})')
+    return names
+
+
+def runs():
+    """
+    Return the (backend, scenario) pairs to run, backend by backend.
+
+    PILSBOT_LOCALIZATION_BACKENDS and PILSBOT_LOCALIZATION_SCENARIOS
+    (comma-separated) narrow them down, e.g. to one backend while working
+    on it.
+    """
+    backends = selected('PILSBOT_LOCALIZATION_BACKENDS', BACKENDS)
+    scenarios = selected('PILSBOT_LOCALIZATION_SCENARIOS', list(SCENARIOS))
+    return [(backend, name) for backend in BACKENDS if backend in backends
+            for name in SCENARIOS if name in scenarios and backend in SCENARIOS[name]['backends']]
