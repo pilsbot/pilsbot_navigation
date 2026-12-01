@@ -87,14 +87,16 @@ install(DIRECTORY launch config
 )
 
 # localization.launch.py's own nodes: the heading initialiser,
-# first_fix_datum and the GNSS guard; replay.launch.py's bag_tf_filter
-# (Python package pilsbot_navigation, scripts as executables).
+# first_fix_datum and the GNSS guard; replay.launch.py's bag_tf_filter and
+# bag_covariances (Python package pilsbot_navigation, scripts as
+# executables).
 ament_python_install_package(${PROJECT_NAME})
 install(PROGRAMS
   scripts/heading_initialiser.py
   scripts/first_fix_datum.py
   scripts/gnss_odometry_guard.py
   scripts/bag_tf_filter.py
+  scripts/bag_covariances.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

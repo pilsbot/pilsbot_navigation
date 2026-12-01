@@ -13,7 +13,8 @@ tf_static is latched like tf2's StaticTransformBroadcaster: every message
 holds all the bag's kept static transforms so far, the newest per child
 frame. The node logs the first drop of each parent -> child, and warns
 when the bag hangs one of the URDF's frames below a frame the URDF does not
-have (an unconverted Foxy bag: odom_raw -> base_link).
+have (a legacy log not through the legacy-log converter: odom_raw ->
+base_link).
 
 Parameters: robot_description (the URDF, as robot_state_publisher gets it),
 joint_states (whether robot_state_publisher gets the bag's /joint_states:
@@ -68,7 +69,9 @@ class BagTfFilter(Node):
         kept = []
         first_drops = {}  # why -> [parent -> child dropped for the first time]
         for transform in message.transforms:
-            parent, child = transform.header.frame_id, transform.child_frame_id
+            # tf2 takes /map as map: one transform, one count, one log line.
+            parent = transform.header.frame_id.lstrip('/')
+            child = transform.child_frame_id.lstrip('/')
             why = self.filter.drops(parent, child)
             if why is None:
                 kept.append(transform)
@@ -79,8 +82,8 @@ class BagTfFilter(Node):
             if self.filter.foreign_parent(parent, child):
                 self.get_logger().warn(
                     f'the bag has {parent} -> {child}, but {child} is in the current URDF '
-                    f'below {self.filter.frames.root}: dropped. A Foxy bag? Convert it with '
-                    'pilsbot_log_tools\' convert_legacy_bag first.')
+                    f'below {self.filter.frames.root}: dropped. A legacy log? Convert it with '
+                    'the legacy-log converter first (pilsbot_log_tools\' convert_legacy_bag).')
             else:
                 first_drops.setdefault(why, []).append(f'{parent} -> {child}')
         for why, transforms in first_drops.items():

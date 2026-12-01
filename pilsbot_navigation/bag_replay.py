@@ -1,5 +1,5 @@
 """
-The bag replay's decisions (replay.launch.py, bag_tf_filter).
+The bag replay's decisions (replay.launch.py, bag_tf_filter, bag_covariances).
 
 A bag replayed with its own localisation must have exactly one publisher
 of everything the replay publishes itself:
@@ -11,16 +11,25 @@ of everything the replay publishes itself:
   the bag's transforms into odom and into or out of map.
 - robot_state_publisher publishes the current URDF: /robot_description,
   its fixed frames on /tf_static and, from the bag's /joint_states, its
-  moving frames on /tf. So old bags get the frames they lack (gps,
+  moving frames on /tf. So legacy logs get the frames they lack (gps,
   imu_link), and an older URDF's frames in the bag do not conflict:
   /robot_description is not played, and bag_tf_filter drops the bag's
   transforms into the URDF's frames (only the fixed ones when the bag has
   no /joint_states).
 - The player publishes /clock from the bag's time (--clock).
+- bag_covariances publishes /odom and /fix with today's covariances (the
+  bag's are those of the day it was recorded); covariances:=recorded plays
+  them as recorded instead.
 
-Everything else in the bag is played: /odom, /fix, /imu/data (if the bag
-has it; the EKF runs without), /joint_states, the rest of /tf (the
-controller's odom -> base_footprint) and of /tf_static.
+Commands to the robot (is_command: recording.yaml's `commands` group, the
+gamepad, drive commands, lights) are never played under their names: the
+desktop and the robot share the default ROS_DOMAIN_ID on the same LAN, and
+a played command would drive the robot or switch its lights. commands:=true
+plays them under BAG_PREFIX, to look at.
+
+Everything else in the bag is played: /imu/data (if the bag has it; the
+EKF runs without), /joint_states, the rest of /tf (the controller's odom ->
+base_footprint) and of /tf_static, and whatever else the bag has.
 """
 
 from dataclasses import dataclass
@@ -51,10 +60,34 @@ REQUIRED_TOPICS = ('/tf', '/odom', '/fix')
 IMU_TOPIC = '/imu/data'
 JOINT_STATES_TOPIC = '/joint_states'
 
-# The bag's /tf and /tf_static are played here; bag_tf_filter passes on
-# what the replay does not publish itself.
-BAG_TF = '/replay/bag/tf'
-BAG_TF_STATIC = '/replay/bag/tf_static'
+# recording.yaml's `commands` group (pilsbot_bringup): the gamepad, the
+# drive commands and the lighting. is_command also takes other names a bag
+# recorded with -a may hold.
+COMMAND_TOPICS = (
+    '/joy',
+    '/pilsbot_velocity_controller/cmd_vel',
+    '/pilsbot_velocity_controller/cmd_vel_out',
+    '/cmd/headlight',
+    '/cmd/turn_left',
+    '/cmd/turn_right',
+    '/cmd/flash',
+    '/lighting/indicator/left',
+    '/lighting/indicator/right',
+    '/lighting/brake',
+    '/lighting/headlight',
+    '/lighting/party',
+)
+# The head MCU's light commands and the lighting's outputs.
+COMMAND_NAMESPACES = ('cmd', 'lighting')
+
+# Topics the player plays under this prefix: the bag's /tf and /tf_static
+# (bag_tf_filter passes on what the replay does not publish itself), /odom
+# and /fix (bag_covariances publishes them with today's covariances), and
+# with commands:=true the commands.
+BAG_PREFIX = '/replay/bag'
+BAG_TF = f'{BAG_PREFIX}/tf'
+BAG_TF_STATIC = f'{BAG_PREFIX}/tf_static'
+COVARIANCE_TOPICS = ('/odom', '/fix')
 # /clock from the player [Hz]: the EKF runs at 30 Hz of bag time.
 CLOCK_RATE = 100
 
@@ -113,19 +146,56 @@ def parse_topics(text):
     return topics
 
 
+def is_command(topic):
+    """
+    Whether a topic commands the robot: drives it, or switches its lights.
+
+    recording.yaml's commands group, and by name: the gamepad (joy and
+    below, e.g. its rumble), any cmd_vel*, and everything below /cmd and
+    /lighting.
+    """
+    if topic in COMMAND_TOPICS:
+        return True
+    segments = topic.strip('/').split('/')
+    return segments[0] == 'joy' or segments[0] in COMMAND_NAMESPACES or \
+        any(segment.startswith('cmd_vel') for segment in segments)
+
+
 def not_played():
     return set(LOCALIZATION_TOPICS) | set(REPLACED_TOPICS)
 
 
-def played_topics(bag, exclude=()):
-    """Return the bag's topics the player plays, sorted."""
+def played_topics(bag, exclude=(), commands=False):
+    """Return the bag's topics the player plays, sorted (commands only with commands)."""
     left_out = not_played() | set(exclude)
-    return sorted(topic for topic in bag.topics if topic not in left_out)
+    return sorted(topic for topic in bag.topics
+                  if topic not in left_out and (commands or not is_command(topic)))
 
 
-def skipped_topics(bag, exclude=()):
+def skipped_topics(bag, exclude=(), commands=False):
     """Return the bag's topics the player leaves out, sorted."""
-    return sorted(set(bag.topics) - set(played_topics(bag, exclude)))
+    return sorted(set(bag.topics) - set(played_topics(bag, exclude, commands)))
+
+
+def command_topics(bag):
+    """Return the bag's commands to the robot, sorted."""
+    return sorted(topic for topic in bag.topics if is_command(topic))
+
+
+def player_remaps(topics, covariances=True, commands=False):
+    """
+    Return the player's remaps {topic: played as}.
+
+    The bag's /tf and /tf_static go to bag_tf_filter; with covariances,
+    /odom and /fix to bag_covariances; with commands, the commands among
+    topics under BAG_PREFIX.
+    """
+    remaps = {'/tf': BAG_TF, '/tf_static': BAG_TF_STATIC}
+    if covariances:
+        remaps.update({topic: f'{BAG_PREFIX}{topic}' for topic in COVARIANCE_TOPICS})
+    if commands:
+        remaps.update({topic: f'{BAG_PREFIX}{topic}' for topic in topics if is_command(topic)})
+    return remaps
 
 
 def missing_topics(bag, exclude=()):
@@ -134,8 +204,8 @@ def missing_topics(bag, exclude=()):
     return [topic for topic in REQUIRED_TOPICS if topic not in played]
 
 
-def play_command(bag, topics, rate, start_offset, clock_rate=CLOCK_RATE):
-    """Return the `ros2 bag play` command: topics only, /clock from the bag, /tf to the filter."""
+def play_command(bag, topics, rate, start_offset, remaps, clock_rate=CLOCK_RATE):
+    """Return the `ros2 bag play` command: topics only, /clock from the bag, remapped."""
     if not (math.isfinite(rate) and rate > 0):
         raise ValueError(f'rate must be a positive number, not {rate}')
     if not (math.isfinite(start_offset) and start_offset >= 0):
@@ -145,9 +215,10 @@ def play_command(bag, topics, rate, start_offset, clock_rate=CLOCK_RATE):
         command += ['--storage', bag.storage_id]
     command += ['--clock', str(clock_rate), '--rate', str(rate),
                 '--start-offset', str(float(start_offset)),
-                '--disable-keyboard-controls',
-                '--remap', f'/tf:={BAG_TF}', f'/tf_static:={BAG_TF_STATIC}',
-                '--topics', *topics]
+                '--disable-keyboard-controls']
+    if remaps:
+        command += ['--remap', *(f'{source}:={target}' for source, target in remaps.items())]
+    command += ['--topics', *topics]
     return command
 
 

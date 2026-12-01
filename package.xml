@@ -33,6 +33,9 @@
   <!-- replay.launch.py: the current URDF (xacro, robot profile) and its frames; the
        footprint test's robot profile. -->
   <exec_depend>pilsbot_description</exec_depend>
+  <!-- replay.launch.py: the controller's odometry covariances today
+       (acker_diff_controller.yaml), which bag_covariances replays /odom with. -->
+  <exec_depend>pilsbot_control</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>rclcpp_components</exec_depend>
@@ -64,6 +67,8 @@
   <!-- The localisation test's world. -->
   <test_depend>citysim</test_depend>
   <test_depend>launch_testing_ament_cmake</test_depend>
+  <!-- The replay's covariances: nmea_navsat_driver's default epe. -->
+  <test_depend>nmea_navsat_driver</test_depend>
   <!-- The replay test bag's recorder: recording.yaml's topics. -->
   <test_depend>pilsbot_bringup</test_depend>
   <test_depend>pilsbot_simulation</test_depend>
