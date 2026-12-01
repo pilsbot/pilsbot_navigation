@@ -8,8 +8,8 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from localization_scenarios import BACKENDS, CHECK_FROM, MAX_STEERING, runs, \
-    SCENARIOS  # noqa: E402, I100
+from localization_scenarios import AGREEMENT_FROM, BACKENDS, check_from, CHECK_FROM, \
+    MAX_STEERING, MIN_TRACK, runs, SCENARIOS  # noqa: E402, I100
 
 
 def driven(route):
@@ -60,20 +60,52 @@ def test_a_start_heading_is_the_spawn_heading(name):
         assert float(scenario['start_heading']) == pytest.approx(spawn_heading_degrees(scenario))
 
 
-@pytest.mark.parametrize('name', list(SCENARIOS))
-def test_an_unknown_heading_is_checked_from_25_m(name):
+def scenario_runs():
+    return [(backend, name) for name, scenario in SCENARIOS.items()
+            for backend in scenario['backends']]
+
+
+def test_the_ekf_is_checked_from_25_m_with_an_unknown_heading():
     # The heading initialiser resets the EKF after 20 m.
-    scenario = SCENARIOS[name]
-    if scenario['start_heading'] is None:
-        assert scenario['check_from'] == CHECK_FROM == 25.0
+    assert CHECK_FROM['ekf'] == 25.0
+    for name, scenario in SCENARIOS.items():
+        if scenario['start_heading'] is None and 'ekf' in scenario['backends']:
+            assert check_from('ekf', name) == 25.0
 
 
-@pytest.mark.parametrize('name', list(SCENARIOS))
-def test_a_route_starts_standing_and_drives_past_the_check(name):
+def test_rtabmap_is_checked_from_15_m():
+    # Measured in the review of #13: within 3.9 deg and 2.4 m from 15 m on.
+    assert CHECK_FROM['rtabmap'] == 15.0
+    for name, scenario in SCENARIOS.items():
+        if 'rtabmap' in scenario['backends']:
+            assert check_from('rtabmap', name) == 15.0
+
+
+def test_rtabmap_is_checked_well_after_its_map_frame_can_be_placed():
+    # No estimate before rtabmap's fixes span MIN_TRACK; the test also
+    # fails a run without an estimate at its check_from.
+    assert CHECK_FROM['rtabmap'] >= 2 * MIN_TRACK
+
+
+def test_a_known_start_heading_is_checked_from_the_start():
+    for name, scenario in SCENARIOS.items():
+        if scenario['start_heading'] is not None:
+            assert all(check_from(backend, name) == 0.0 for backend in scenario['backends'])
+
+
+def test_the_backends_are_compared_where_both_are_checked():
+    assert AGREEMENT_FROM >= max(CHECK_FROM.values())
+
+
+@pytest.mark.parametrize('backend, name', scenario_runs())
+def test_a_route_starts_standing_and_drives_past_the_check(backend, name):
     route = SCENARIOS[name]['route']
 
     assert route[0][0] == 'wait' and route[0][1] >= 5.0, 'the controllers activate after 5 s'
-    assert driven(route) >= SCENARIOS[name]['check_from'] + 5.0
+    assert driven(route) >= check_from(backend, name) + 5.0
+    if backend == 'rtabmap':
+        # Compared with the EKF beside it from AGREEMENT_FROM.
+        assert driven(route) >= AGREEMENT_FROM + 5.0
 
 
 @pytest.mark.parametrize('name', list(SCENARIOS))

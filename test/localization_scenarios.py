@@ -11,13 +11,28 @@ BACKENDS = ('rtabmap', 'ekf')
 # Agreed after the M3 spike (pilsbot/pilsbot_navigation#8 and #9, spec
 # pilsbot/pilsbot_vscode_ws#41): heading <= 10 deg and position <= 6 m from
 # 25 m driven on, where the EKF's heading initialiser has reset it (after
-# 20 m) and rtabmap's GNSS priors have long fixed its heading; with
-# start_heading (ekf only), the same from the start of the drive.
+# 20 m); with start_heading (ekf only), the same from the start of the
+# drive. rtabmap is checked from 15 m (#9 allows tighter checks where the
+# runs support them): its GNSS priors fix its heading long before that. In
+# the review of #13 it was within 3.9 deg and 2.4 m from 15 m on in all four
+# scenarios (6.3-8.4 deg at 10 m), and its map frame was placed (after
+# MIN_TRACK) after 6.3 m (8.3 and 14.3 m in earlier runs).
 HEADING_TOLERANCE = math.radians(10.0)
 POSITION_TOLERANCE = 6.0
-CHECK_FROM = 25.0
+CHECK_FROM = {'ekf': 25.0, 'rtabmap': 15.0}
 FROM_LL_TOLERANCE = 0.1  # m, at 100 m from the origin
 ROUND_TRIP_TOLERANCE = 0.001  # m, toLL then fromLL
+
+# rtabmap_map_offset's min_track (localization.launch.py): no estimate
+# under rtabmap before rtabmap's fixes span it.
+MIN_TRACK = 5.0
+
+# backend:=rtabmap runs also start the ekf backend beside it (under a
+# namespace, without map -> odom) on the same sensor data: the two must
+# agree from where both are checked on (the EKF from 25 m).
+AGREEMENT_FROM = CHECK_FROM['ekf']
+AGREEMENT_POSITION = 3.0  # m
+AGREEMENT_HEADING = math.radians(10.0)
 
 # Steering angles at 1 m/s up to this (rad) do not run away
 # (pilsbot/pilsbot_simulation#22); turns are set while standing.
@@ -36,7 +51,6 @@ SCENARIOS = {
         'spawn': {'x': '-35.0', 'y': '-1.8', 'yaw': '0.0'},
         'start_heading': None,
         'route': [('wait', 10.0), ('straight', 40.0)],
-        'check_from': CHECK_FROM,
         'backends': BACKENDS,
     },
     # Heading north on the north-south street (the spike's live90 and
@@ -45,7 +59,6 @@ SCENARIOS = {
         'spawn': {'x': '-13.2', 'y': '-20.0', 'yaw': str(math.pi / 2)},
         'start_heading': None,
         'route': [('wait', 10.0), ('straight', 32.0)],
-        'check_from': CHECK_FROM,
         'backends': BACKENDS,
     },
     # Heading west, the EKF starts at 0 (east): its saddle point, which the
@@ -54,7 +67,6 @@ SCENARIOS = {
         'spawn': {'x': '20.0', 'y': '1.8', 'yaw': str(math.pi)},
         'start_heading': None,
         'route': [('wait', 10.0), ('straight', 40.0)],
-        'check_from': CHECK_FROM,
         'backends': BACKENDS,
     },
     # Heading south (-90 deg) on the north-south street, driven the other
@@ -68,7 +80,6 @@ SCENARIOS = {
         'spawn': {'x': '-13.2', 'y': '12.0', 'yaw': str(-math.pi / 2)},
         'start_heading': None,
         'route': [('wait', 10.0), ('straight', 32.0)],
-        'check_from': CHECK_FROM,
         'backends': BACKENDS,
     },
     # Spawned heading north with start_heading:=90: no initialiser, the
@@ -79,10 +90,14 @@ SCENARIOS = {
         'spawn': {'x': '-13.2', 'y': '-20.0', 'yaw': str(math.pi / 2)},
         'start_heading': '90',
         'route': [('wait', 10.0), ('straight', 32.0)],
-        'check_from': 0.0,
         'backends': ('ekf',),
     },
 }
+
+
+def check_from(backend, name):
+    """Return the odometry (m) from which a run's estimate is checked."""
+    return 0.0 if SCENARIOS[name]['start_heading'] is not None else CHECK_FROM[backend]
 
 
 def selected(variable, known):
