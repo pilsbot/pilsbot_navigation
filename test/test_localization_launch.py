@@ -95,7 +95,7 @@ NAMES = {
     GNSS_GUARD: ['odometry/gps_unchecked', 'odometry/gps'],
     HEADING_INITIALISER: ['odom', 'fix', 'odometry/gps', 'fromLL', 'set_pose'],
     FIRST_FIX_DATUM: ['fix', 'datum'],
-    OFFSET: ['get_map_data', 'fromLL', 'toLL', 'odometry/filtered'],
+    OFFSET: ['get_map_data', 'fromLL', 'toLL', 'odometry/filtered', 'fix'],
 }
 
 
@@ -524,15 +524,26 @@ def test_rtabmap_refuses_to_continue_a_database():
         expand(backend='rtabmap', delete_db_on_start='false')
 
 
-@pytest.mark.parametrize('backend', BACKENDS)
-@pytest.mark.parametrize('argument, value', [
-    ('gps', 'true'), ('gps', 'false'), ('map_frame', 'map'), ('map_frame', 'rtabmap_map')])
-def test_mapping_launch_arguments_set_here_are_refused(backend, argument, value):
+MAPPING_ARGUMENTS = [('gps', 'true'), ('gps', 'false'), ('map_frame', 'map'),
+                     ('map_frame', 'rtabmap_map')]
+
+
+@pytest.mark.parametrize('argument, value', MAPPING_ARGUMENTS)
+def test_mapping_launch_arguments_set_here_are_refused(argument, value):
     # mapping.launch.py declares them, so `--show-args` lists them, but the
     # include always sets gps:=true map_frame:=rtabmap_map: a value given
     # would be silently ignored.
     with pytest.raises(RuntimeError, match=f'{argument}.*localization.launch.py sets'):
-        expand(backend=backend, **{argument: value})
+        expand(backend='rtabmap', **{argument: value})
+
+
+@pytest.mark.parametrize('argument, value', MAPPING_ARGUMENTS)
+def test_the_ekf_backend_ignores_mapping_launch_arguments(argument, value):
+    # backend:=ekf includes no mapping.launch.py. Humble's includes do not
+    # scope launch arguments, so a parent launch file's gps or map_frame
+    # (e.g. its own, or mapping.launch.py's defaults after including it)
+    # reaches this file without the user giving it.
+    assert EKF in nodes(backend='ekf', **{argument: value})
 
 
 def test_the_offset_node_places_rtabmap_map_in_map():
@@ -542,14 +553,22 @@ def test_the_offset_node_places_rtabmap_map_in_map():
     assert node.parameters['map_frame'] == 'map'
     assert node.parameters['rtabmap_frame'] == 'rtabmap_map'
     assert node.parameters['base_frame'] == 'base_footprint'
+    assert node.parameters['odom_frame'] == 'odom'
     # rtabmap's heading is fixed by the GNSS from some metres on (the spike:
     # 8 deg off after 4 m).
     assert node.parameters['min_track'] == 5.0
+    # And only where rtabmap's last up to 10 m lie on the fixes: within
+    # 30 deg and 10 m (the GNSS errors alone stay within them,
+    # test_track_agreement.py).
+    assert node.parameters['agreement_track'] == 10.0
+    assert node.parameters['max_heading_difference'] == 30.0
+    assert node.parameters['max_distance'] == 10.0
     assert {name: node.resolve(name) for name in NAMES[OFFSET]} == {
         'get_map_data': '/rtabmap/rtabmap/get_map_data',
         'fromLL': '/fromLL',
         'toLL': '/toLL',
         'odometry/filtered': '/odometry/filtered',
+        'fix': '/fix',
     }
 
 

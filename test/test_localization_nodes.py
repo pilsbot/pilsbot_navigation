@@ -415,9 +415,9 @@ class FakeRtabmapNavsat:
                                       context=context)
         executor.add_node(self.node)
         prefix = namespace.strip('/')
-        self.frames = {'map_frame': f'{prefix}/map', 'rtabmap_frame': f'{prefix}/rtabmap_map',
-                       'base_frame': f'{prefix}/base_footprint'}
         self.odom_frame = f'{prefix}/odom'
+        self.frames = {'map_frame': f'{prefix}/map', 'rtabmap_frame': f'{prefix}/rtabmap_map',
+                       'base_frame': f'{prefix}/base_footprint', 'odom_frame': self.odom_frame}
         self.graph = Graph()
         self.map_data_calls = 0
         self.from_ll_calls = 0
@@ -434,6 +434,7 @@ class FakeRtabmapNavsat:
             QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
                        durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.tf = TransformBroadcaster(self.node)
+        self.fix = self.node.create_publisher(NavSatFix, 'fix', 10)
 
     def on_get_map_data(self, request, response):
         self.map_data_calls += 1
@@ -483,6 +484,52 @@ class FakeRtabmapNavsat:
             links.append(transform)
         self.tf.sendTransform(links)
 
+    def frames_at(self, correction, odometry, stamp_):
+        """Publish rtabmap_map -> odom (correction) and odom -> base_footprint, as (x, y, yaw)."""
+        links = []
+        for parent, child, (x, y, angle) in [
+                (self.frames['rtabmap_frame'], self.odom_frame, correction),
+                (self.odom_frame, self.frames['base_frame'], odometry)]:
+            transform = TransformStamped()
+            transform.header.stamp = stamp_
+            transform.header.frame_id = parent
+            transform.child_frame_id = child
+            transform.transform.translation.x, transform.transform.translation.y = x, y
+            transform.transform.rotation.z = math.sin(angle / 2)
+            transform.transform.rotation.w = math.cos(angle / 2)
+            links.append(transform)
+        self.tf.sendTransform(links)
+
+    def drive(self, executor, origin, metres, heading=math.pi / 2, start=(0.0, 0.0),
+              correction=(0.0, 0.0, 0.0), odom_heading=None):
+        """
+        Drive `metres` along heading from start in rtabmap_map, a fix (at origin) per metre.
+
+        Odometry drives the same metres from odom's origin along odom_heading
+        (default heading); rtabmap's correction (rtabmap_map -> odom) stays.
+        """
+        odom_heading = heading if odom_heading is None else odom_heading
+        for i in range(int(round(metres)) + 1):
+            stamp_ = self.node.get_clock().now().to_msg()
+            self.frames_at(correction, (i * math.cos(odom_heading), i * math.sin(odom_heading),
+                                        odom_heading), stamp_)
+            fix = NavSatFix()
+            fix.header.stamp = stamp_
+            fix.header.frame_id = 'gps'
+            fix.status.status = NavSatStatus.STATUS_FIX
+            fix.latitude, fix.longitude = enu_to_lat_lon(
+                origin, start[0] + i * math.cos(heading), start[1] + i * math.sin(heading))
+            fix.altitude = 6.75
+            self.fix.publish(fix)
+            spin_for(executor, 0.03)
+
+    def hold(self, executor, seconds, correction=(0.0, 0.0, 0.0)):
+        """Keep publishing rtabmap's correction (the robot standing) for some seconds."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.frames_at(correction, (0.0, 0.0, 0.0), self.node.get_clock().now().to_msg())
+            spin_for(executor, 0.05)
+
 
 def start_offset(context, executor, namespace, fake, **parameters):
     overrides = [rclpy.parameter.Parameter(name, value=value)
@@ -529,6 +576,8 @@ def test_no_offset_until_the_priors_span_min_track(ros):
     drive_north(fake.graph, origin, 4.0)
     start_offset(context, executor, namespace, fake)
 
+    # rtabmap's track and the fixes agree from the start.
+    fake.drive(executor, origin, 8.0)
     spin_for(executor, 1.5)
     assert fake.offsets() == []
 
@@ -544,6 +593,7 @@ def test_the_offset_is_from_ll_of_rtabmaps_gnss_origin(ros):
     origin = enu_to_lat_lon(MARKTPLATZ, *START)
     drive_north(fake.graph, origin, 12.0)
     start_offset(context, executor, namespace, fake)
+    fake.drive(executor, origin, 12.0)
 
     assert spin_until(executor, lambda: fake.offsets(), 5.0)
     spin_for(executor, 1.0)
@@ -565,10 +615,14 @@ def test_a_new_session_moves_the_offset(ros):
     fake = FakeRtabmapNavsat(context, executor, namespace)
     drive_north(fake.graph, enu_to_lat_lon(MARKTPLATZ, *START), 12.0)
     start_offset(context, executor, namespace, fake)
+    fake.drive(executor, enu_to_lat_lon(MARKTPLATZ, *START), 12.0)
     assert spin_until(executor, lambda: fake.offsets(), 5.0)
 
     second = (20.0, 1.8)
     fake.graph.drive(enu_to_lat_lon(MARKTPLATZ, *second), 101, 1, (0.0, 0.0), math.pi, 10)
+    # The new session's rtabmap_map: east-north at the second origin, with
+    # rtabmap's track on the fixes again.
+    fake.drive(executor, enu_to_lat_lon(MARKTPLATZ, *second), 10.0, heading=math.pi)
     assert spin_until(executor, lambda: len(fake.offsets()) >= 2, 5.0)
 
     offset = fake.offsets()[-1].transform.translation
@@ -583,6 +637,7 @@ def test_the_robots_pose_in_map_goes_to_navsat_transform(ros):
     fake = FakeRtabmapNavsat(context, executor, namespace)
     drive_north(fake.graph, enu_to_lat_lon(MARKTPLATZ, *START), 12.0)
     start_offset(context, executor, namespace, fake)
+    fake.drive(executor, enu_to_lat_lon(MARKTPLATZ, *START), 12.0)
     assert spin_until(executor, lambda: fake.offsets(), 5.0)
 
     # The robot 12 m north of rtabmap's origin, heading north; rtabmap's
@@ -625,6 +680,7 @@ def test_min_track_is_a_parameter(ros):
     fake = FakeRtabmapNavsat(context, executor, namespace)
     drive_north(fake.graph, enu_to_lat_lon(MARKTPLATZ, *START), 2.0)
     start_offset(context, executor, namespace, fake, min_track=1.5)
+    fake.drive(executor, enu_to_lat_lon(MARKTPLATZ, *START), 2.0)
 
     assert spin_until(executor, lambda: fake.offsets(), 5.0)
 
@@ -636,6 +692,7 @@ def test_an_unanswered_call_is_given_up(ros):
     fake = FakeRtabmapNavsat(context, executor, namespace)
     drive_north(fake.graph, enu_to_lat_lon(MARKTPLATZ, *START), 12.0)
     node = start_offset(context, executor, namespace, fake, call_timeout=0.5)
+    fake.drive(executor, enu_to_lat_lon(MARKTPLATZ, *START), 12.0)
     assert spin_until(executor, lambda: node.navsat_ready, 5.0)
     unanswered = []
     answering = node.map_data.call_async
@@ -649,3 +706,97 @@ def test_an_unanswered_call_is_given_up(ros):
 
     node.map_data.call_async = answering
     assert spin_until(executor, lambda: fake.offsets(), 5.0)
+
+
+# --- rtabmap's track against the fixes ---------------------------------------------------
+# Priors spanning min_track can still leave rtabmap's heading far off when
+# its graph is sparse (pilsbot/pilsbot_navigation#13, second review: 105 deg
+# off for 20 m after a placement at 18.3 m on a busy machine). Once
+# rtabmap_map is placed, the node reports such a track; the offset stays.
+
+def test_a_turned_track_is_reported_not_held_back(ros):
+    context, executor, namespace = ros
+    fake = FakeRtabmapNavsat(context, executor, namespace)
+    origin = enu_to_lat_lon(MARKTPLATZ, *START)
+    drive_north(fake.graph, origin, 12.0)
+    node = start_offset(context, executor, namespace, fake)
+
+    # The robot drives north; rtabmap still has odom (east) as it started.
+    fake.drive(executor, origin, 12.0, odom_heading=0.0)
+    assert spin_until(executor, lambda: fake.offsets(), 5.0)
+    assert spin_until(executor, lambda: node.disagreement is not None, 3.0)
+    assert math.degrees(node.disagreement.heading) == pytest.approx(90.0, abs=1.0)
+
+    # rtabmap turns odom onto the fixes: the same track now agrees.
+    fake.hold(executor, 1.0, correction=(0.0, 0.0, math.pi / 2))
+    assert spin_until(executor, lambda: node.disagreement is None, 3.0)
+    assert len(fake.offsets()) == 1
+
+
+def test_a_track_far_from_the_fixes_is_reported(ros):
+    context, executor, namespace = ros
+    fake = FakeRtabmapNavsat(context, executor, namespace)
+    origin = enu_to_lat_lon(MARKTPLATZ, *START)
+    drive_north(fake.graph, origin, 12.0)
+    node = start_offset(context, executor, namespace, fake)
+
+    # rtabmap puts the robot 12 m east of its fixes.
+    fake.drive(executor, origin, 12.0, correction=(12.0, 0.0, 0.0))
+    assert spin_until(executor, lambda: fake.offsets(), 5.0)
+    fake.hold(executor, 1.0, correction=(12.0, 0.0, 0.0))
+
+    assert node.disagreement is not None
+    assert node.disagreement.distance == pytest.approx(12.0, abs=0.1)
+    assert node.disagreement.heading == pytest.approx(0.0, abs=0.01)
+
+
+def test_nothing_is_reported_before_the_offset(ros):
+    # Before the placement nothing uses rtabmap_map in map.
+    context, executor, namespace = ros
+    fake = FakeRtabmapNavsat(context, executor, namespace)
+    origin = enu_to_lat_lon(MARKTPLATZ, *START)
+    drive_north(fake.graph, origin, 4.0)
+    node = start_offset(context, executor, namespace, fake)
+
+    fake.drive(executor, origin, 12.0, odom_heading=0.0)
+    fake.hold(executor, 2.0)
+
+    assert fake.offsets() == []
+    assert node.disagreement is None
+
+
+def test_the_limits_are_parameters(ros):
+    context, executor, namespace = ros
+    fake = FakeRtabmapNavsat(context, executor, namespace)
+    origin = enu_to_lat_lon(MARKTPLATZ, *START)
+    drive_north(fake.graph, origin, 12.0)
+    node = start_offset(context, executor, namespace, fake, max_heading_difference=100.0)
+
+    fake.drive(executor, origin, 12.0, odom_heading=0.0)
+    assert spin_until(executor, lambda: fake.offsets(), 5.0)
+    fake.hold(executor, 1.5)
+
+    assert node.disagreement is None
+
+
+def test_a_disagreement_after_the_offset_is_reported(ros):
+    # The offset stays (map -> rtabmap_map is right; rtabmap's correction is
+    # not), and the node says how far rtabmap is off.
+    context, executor, namespace = ros
+    fake = FakeRtabmapNavsat(context, executor, namespace)
+    origin = enu_to_lat_lon(MARKTPLATZ, *START)
+    drive_north(fake.graph, origin, 12.0)
+    node = start_offset(context, executor, namespace, fake)
+    fake.drive(executor, origin, 12.0)
+    assert spin_until(executor, lambda: fake.offsets(), 5.0)
+    assert node.disagreement is None
+
+    fake.hold(executor, 1.0, correction=(0.0, 0.0, math.radians(-60.0)))
+
+    assert spin_until(executor, lambda: node.disagreement is not None, 3.0)
+    assert math.degrees(node.disagreement.heading) == pytest.approx(60.0, abs=1.0)
+    assert len(fake.offsets()) == 1
+
+    # rtabmap back on the fixes: nothing to report.
+    fake.hold(executor, 1.0)
+    assert spin_until(executor, lambda: node.disagreement is None, 3.0)
