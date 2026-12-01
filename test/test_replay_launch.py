@@ -4,8 +4,7 @@
 from pathlib import Path
 import sys
 
-from launch.actions import ExecuteProcess, IncludeLaunchDescription, LogInfo, \
-    RegisterEventHandler, TimerAction
+from launch.actions import ExecuteProcess, LogInfo, RegisterEventHandler, TimerAction
 from launch_ros.actions import Node
 import pytest
 import rosbag2_py
@@ -13,7 +12,7 @@ import rosbag2_py
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from launch_expansion import evaluate, expand as expand_launch_file, \
-    merged_parameters  # noqa: E402, I100
+    expand_with_includes, merged_parameters  # noqa: E402, I100
 from pilsbot_navigation.bag_replay import BAG_PREFIX, BAG_TF, BAG_TF_STATIC, \
     CLOCK_RATE, LOCALIZATION_TOPICS  # noqa: E402
 
@@ -84,7 +83,10 @@ class Launched:
 
     def __init__(self, **arguments):
         arguments.setdefault('foxglove', 'false')
-        self.context, self.actions = expand_launch_file(LAUNCH_FILE, **arguments)
+        # The included localization.launch.py is expanded in place: its
+        # nodes are among the actions, the include among the includes.
+        self.context, self.actions, self.includes = expand_with_includes(LAUNCH_FILE,
+                                                                         **arguments)
 
     def of_type(self, kind):
         return [action for action in self.actions if isinstance(action, kind)]
@@ -102,7 +104,7 @@ class Launched:
                 for source, target in self.node(executable)._Node__remappings or []}
 
     def localization(self):
-        [include] = self.of_type(IncludeLaunchDescription)
+        [include] = self.includes
         source = include.launch_description_source
         path = evaluate(self.context, source._LaunchDescriptionSource__location)
         arguments = {evaluate(self.context, name): evaluate(self.context, value)
