@@ -37,6 +37,7 @@ called.
 """
 
 import math
+import time
 
 from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import Odometry
@@ -76,9 +77,13 @@ class RtabmapMapOffset(Node):
             'position_variance', 4.0).value  # m^2 per axis: the GNSS error
         self.yaw_variance = self.declare_parameter(
             'yaw_variance', math.radians(5.0) ** 2).value  # rad^2
+        # s of wall time: a call not answered by then (rtabmap restarted, a
+        # service gone) is given up and made again.
+        self.call_timeout = self.declare_parameter('call_timeout', 30.0).value
 
         self.navsat_ready = False
-        self.pending = False  # a service call in flight
+        self.pending = None  # (call number, wall time) of the service call in flight
+        self.calls = 0
         self.offset = None  # (x, y) published
         self.origin = None  # the GnssOrigin it was computed from
         self.last_check = None
@@ -101,12 +106,17 @@ class RtabmapMapOffset(Node):
         return self.get_clock().now().nanoseconds * 1e-9
 
     def call(self, client, request, done, *arguments):
-        self.pending = True
+        self.calls += 1
+        number = self.calls
+        self.pending = (number, time.monotonic())
         future = client.call_async(request)
-        future.add_done_callback(lambda finished: self.answered(finished, done, *arguments))
+        future.add_done_callback(
+            lambda finished: self.answered(number, finished, done, *arguments))
 
-    def answered(self, future, done, *arguments):
-        self.pending = False
+    def answered(self, number, future, done, *arguments):
+        if self.pending is None or self.pending[0] != number:
+            return  # given up
+        self.pending = None
         try:
             result = future.result()
         except Exception as error:  # noqa: B902 the service's failure, whatever it is
@@ -118,8 +128,11 @@ class RtabmapMapOffset(Node):
     # --- navsat_transform's transform -----------------------------------------------
 
     def check(self):
-        if self.pending:
-            return
+        if self.pending is not None:
+            if time.monotonic() - self.pending[1] < self.call_timeout:
+                return
+            self.get_logger().warn(f'no answer in {self.call_timeout:g} s: asking again')
+            self.pending = None
         if not self.navsat_ready:
             self.probe_navsat()
             return
