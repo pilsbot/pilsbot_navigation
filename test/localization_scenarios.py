@@ -18,8 +18,15 @@ BACKENDS = ('rtabmap', 'ekf')
 # of the next four runs its heading stayed 15 deg off until 18 m (180 deg;
 # 30.6 deg at 10.3 m in another). From 20 m on the worst of 11 further
 # runs was 5.3 deg and 3.8 m. Its map frame was placed (after MIN_TRACK)
-# after 6.3 to 14.3 m (24.3 m once, when rtabmap got no images for 80 s on
-# a busy machine).
+# after 6.3 to 14.3 m on an idle machine.
+# The risk of 20 m rather than the agreed 25 m: the run also needs an
+# estimate from 21 m on (test_0), so a placement after 21 m fails it. On a
+# busy machine rtabmap can get no images for a minute or more (#7): then
+# the graph is sparse and the placement late (after 24.3 m and 18.3 m in two
+# runs at load 12 to 16; the second also had rtabmap's heading 105 deg off,
+# which no check distance would have passed; rtabmap_map_offset now warns
+# about such a track). Those runs fail whatever the check distance; the
+# localisation test needs an idle machine for rtabmap.
 HEADING_TOLERANCE = math.radians(10.0)
 POSITION_TOLERANCE = 6.0
 CHECK_FROM = {'ekf': 25.0, 'rtabmap': 20.0}
@@ -36,10 +43,12 @@ MIN_TRACK = 5.0
 # the reference EKF's heading initialiser has reset it (its GNSS input
 # starts only once rtabmap_map is placed: it reset after 20.3 to 25.3 m).
 # Both follow the same GNSS: 0.26-1.42 m apart on average, at most 1.77 m,
-# in 12 runs (the spike: 0.67 m mean, 2.25 m max). The heading tolerance is
-# the two backends' worst heading errors added: the EKF's 7.7 deg (the
-# spike), rtabmap's 5.3 deg (above), rounded down; measured at most 8.5 deg
-# apart.
+# in 12 runs (the spike: 0.67 m mean, 2.25 m max). The position tolerance
+# is about 1.3 times the spike's maximum (2.25 m), rounded to 3 m. The
+# heading tolerance, 12 deg, lies between the largest difference measured
+# (8.5 deg) and the sum of the two backends' worst heading errors (the
+# EKF's 7.7 deg in the spike, rtabmap's 5.3 deg above: 13.0 deg), which two
+# estimates each within its own worst case can be apart.
 AGREEMENT_FROM = CHECK_FROM['ekf']
 AGREEMENT_POSITION = 3.0  # m
 AGREEMENT_HEADING = math.radians(12.0)
