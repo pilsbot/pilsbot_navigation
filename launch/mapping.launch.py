@@ -18,9 +18,11 @@ g2o.
 gps:=true adds /fix to the graph: rtabmap stores the fix nearest to each
 node's stamp with the node and puts the node there as a prior. Its map frame
 is then east-north at its GNSS origin (the first fix it stored in this run),
-not at the start pose. map_frame names rtabmap's map frame:
-localization.launch.py backend:=rtabmap renames it rtabmap_map and places it
-in the site's map.
+not at the start pose. gps:=true needs delete_db_on_start:=true: rtabmap
+0.23 takes a new GNSS origin in every run, also in a continued database,
+whose earlier priors are relative to the old origin. map_frame names
+rtabmap's map frame: localization.launch.py backend:=rtabmap renames it
+rtabmap_map and places it in the site's map.
 """
 
 from launch import LaunchDescription
@@ -76,7 +78,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'gps', default_value='false', choices=['true', 'false'],
             description='true: /fix as priors in the graph (map east-north at rtabmap\'s '
-                        'GNSS origin). false: no GNSS.'),
+                        'GNSS origin; needs delete_db_on_start:=true). false: no GNSS.'),
         DeclareLaunchArgument(
             'map_frame', default_value='map', choices=MAP_FRAMES,
             description='rtabmap\'s map frame. localization.launch.py backend:=rtabmap '
@@ -163,8 +165,27 @@ def rtabmap_node(use_sim_time, database_path, delete_db_on_start, gps, map_frame
         arguments=['-d'] if delete_db_on_start else [])
 
 
+def check_gnss_database(gps, delete_db_on_start):
+    """Refuse GNSS priors in a continued database."""
+    if gps and not delete_db_on_start:
+        # rtabmap 0.23.14 (corelib/src/Memory.cpp): Memory::clear() resets
+        # _gpsOrigin at every start, Memory::createSignature() sets it from
+        # the first fix stored with a node. The database keeps the earlier
+        # sessions' prior links, relative to their own origins; once a loop
+        # closure joins the sessions, the optimiser would fit priors that
+        # disagree by the distance between the origins (metres, even from
+        # the same parking spot).
+        raise RuntimeError(
+            'gps:=true needs delete_db_on_start:=true: rtabmap takes a new GNSS origin in '
+            'every run, and the priors already in a continued database are relative to '
+            'the old one.')
+
+
 def launch_setup(context):
     use_sim_time = LaunchConfiguration('use_sim_time').perform(context) == 'true'
+    gps = LaunchConfiguration('gps').perform(context) == 'true'
+    delete_db_on_start = LaunchConfiguration('delete_db_on_start').perform(context) == 'true'
+    check_gnss_database(gps, delete_db_on_start)
     approximate = LaunchConfiguration('sync').perform(context) == 'approximate'
     sync_parameters = {'use_sim_time': use_sim_time, 'approx_sync': approximate}
     if approximate:
@@ -174,7 +195,6 @@ def launch_setup(context):
         sync_node(LaunchConfiguration('input').perform(context), sync_parameters),
         rtabmap_node(use_sim_time,
                      LaunchConfiguration('database_path').perform(context),
-                     LaunchConfiguration('delete_db_on_start').perform(context) == 'true',
-                     LaunchConfiguration('gps').perform(context) == 'true',
+                     delete_db_on_start, gps,
                      LaunchConfiguration('map_frame').perform(context)),
     ]

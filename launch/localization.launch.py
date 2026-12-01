@@ -22,8 +22,12 @@ map -> rtabmap_map, fromLL of rtabmap's GNSS origin, once rtabmap's fixes
 span 5 m, and the robot's pose in map as /odometry/filtered, from which
 navsat_transform_node computes its transform (fromLL, toLL) and
 /gps/filtered. rtabmap finds the heading from its GNSS priors: no heading
-initialiser, and no start_heading. mapping.launch.py's arguments (input,
-sync, delete_db_on_start, database_path) pass through.
+initialiser, and no start_heading. rtabmap starts a new database in every
+run (delete_db_on_start:=true; it takes a new GNSS origin in every run, and
+a continued database's priors are relative to the old one), by default
+~/.ros/rtabmap_localization.db, not mapping.launch.py's map.
+mapping.launch.py's arguments input, sync and database_path pass through;
+gps and map_frame are this file's.
 
 site: a site file in config/sites/ by name (default bremen_marktplatz), or
 a path to one; its latitude and longitude are the site origin (navsat's
@@ -63,6 +67,11 @@ UNGUARDED_GNSS = '/navsat_transform/odometry/gps'
 ROBOT_IN_MAP = {'ekf': '/odometry/global', 'rtabmap': '/odometry/filtered'}
 # rtabmap's map frame under backend:=rtabmap.
 RTABMAP_MAP = 'rtabmap_map'
+# backend:=rtabmap's database, deleted at every start: not mapping.launch.py's
+# map (~/.ros/rtabmap.db).
+RTABMAP_DATABASE = '~/.ros/rtabmap_localization.db'
+# mapping.launch.py's arguments that the include sets.
+MAPPING_ARGUMENTS = {'gps': 'true', 'map_frame': RTABMAP_MAP}
 # m of odometry rtabmap's fixes must span before rtabmap_map is placed in
 # map: rtabmap's heading from its GNSS priors was 16 deg off after 2 m, 8
 # deg after 4 m in the M3 spike's 90 deg run (pilsbot/pilsbot_navigation#9).
@@ -92,12 +101,20 @@ def generate_launch_description():
             description='backend:=ekf: the robot\'s heading at the start, degrees, east-north '
                         '(0 east, 90 north). Empty: unknown, found from the GNSS track after '
                         '20 m.'),
+        # mapping.launch.py's, with other defaults under backend:=rtabmap.
+        DeclareLaunchArgument(
+            'delete_db_on_start', default_value='true', choices=['true', 'false'],
+            description='backend:=rtabmap: must be true (a new map in every run): rtabmap '
+                        'takes a new GNSS origin in every run.'),
+        DeclareLaunchArgument(
+            'database_path', default_value=RTABMAP_DATABASE,
+            description='backend:=rtabmap: rtabmap\'s database, deleted at the start.'),
         OpaqueFunction(function=launch_setup),
         # After launch_setup, which stops the launch on a wrong argument.
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(LAUNCH / 'mapping.launch.py')),
             launch_arguments={'use_sim_time': LaunchConfiguration('use_sim_time'),
-                              'gps': 'true', 'map_frame': RTABMAP_MAP}.items(),
+                              **MAPPING_ARGUMENTS}.items(),
             condition=LaunchConfigurationEquals('backend', 'rtabmap')),
     ])
 
@@ -225,14 +242,36 @@ def rtabmap_map_offset_node(use_sim_time):
                     ('toLL', '/toLL'), ('odometry/filtered', ROBOT_IN_MAP['rtabmap'])])
 
 
+def check_arguments(context, backend, heading):
+    """Stop the launch on arguments that would be ignored or that break rtabmap's map."""
+    # Given on the command line (or by an including launch file): the
+    # include below would overwrite them.
+    given = sorted(set(MAPPING_ARGUMENTS) & set(context.launch_configurations))
+    if given:
+        raise RuntimeError(
+            f'{", ".join(given)}: localization.launch.py sets '
+            f'{" ".join(f"{name}:={value}" for name, value in MAPPING_ARGUMENTS.items())} '
+            f'for mapping.launch.py; leave {" and ".join(given)} out.')
+    if backend != 'rtabmap':
+        return
+    if heading is not None:
+        raise RuntimeError(
+            'start_heading is for backend:=ekf: rtabmap takes the heading from its GNSS priors '
+            'and would ignore it. Leave it empty, or pass backend:=ekf.')
+    if LaunchConfiguration('delete_db_on_start').perform(context) != 'true':
+        # mapping.launch.py refuses it too, but only after this file's
+        # nodes have started.
+        raise RuntimeError(
+            'backend:=rtabmap needs delete_db_on_start:=true: rtabmap (0.23) takes a new GNSS '
+            'origin in every run, and the priors already in a continued database are relative '
+            'to the old one.')
+
+
 def launch_setup(context):
     backend = LaunchConfiguration('backend').perform(context)
     use_sim_time = LaunchConfiguration('use_sim_time').perform(context) == 'true'
     heading = start_heading(LaunchConfiguration('start_heading').perform(context))
-    if backend == 'rtabmap' and heading is not None:
-        raise RuntimeError(
-            'start_heading is for backend:=ekf: rtabmap takes the heading from its GNSS priors '
-            'and would ignore it. Leave it empty, or pass backend:=ekf.')
+    check_arguments(context, backend, heading)
     first_fix = LaunchConfiguration('datum').perform(context) == 'first_fix'
     origin = None if first_fix else site_origin(LaunchConfiguration('site').perform(context))
 
