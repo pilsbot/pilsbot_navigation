@@ -4,9 +4,10 @@ Drive the replay fixture's route in the sim and publish its ground truth.
 
 Started by record_fixture.launch.py next to sim.launch.py and the recorder.
 The route (ROUTE) ends each phase by sim time, odometry distance or
-odometry yaw, not by wall time. It sets the steering only at standstill:
-steering changes at speed can make the passive steering run away
-(pilsbot/pilsbot_simulation#22).
+odometry yaw, not by wall time. It sets the steering at standstill, the
+way the committed fixture was recorded; steering changes at speed are fine
+in the sim since pilsbot/pilsbot_simulation#22 (the robot had hit the flat
+world's camera boxes), and routes with them are pilsbot_navigation#12's.
 
 Ground truth: Gazebo's poses of the world's models (bridged to
 GROUND_TRUTH_INPUT as tf2_msgs/TFMessage, without stamps) are cut down to

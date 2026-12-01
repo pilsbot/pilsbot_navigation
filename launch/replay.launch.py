@@ -16,12 +16,13 @@ pilsbot_navigation/bag_replay.py), and plays the bag's /tf and /tf_static
 to bag_tf_filter, which drops map -> odom and the URDF's frames from them
 and passes the rest on (the controller's odom -> base_footprint, frames
 the URDF does not have). exclude_topics leaves out more, e.g. /imu/data to
-compare a Kohlfahrt log with and without the IMU.
+compare a Kohlfahrt log from the Humble robot with and without the IMU.
 
 Covariances (covariances:=current): the player plays /odom and /fix to
 bag_covariances, which publishes them with today's covariances: the
 controller's (acker_diff_controller.yaml) and the GNSS receiver's current
-epe in place of recorded_epe. covariances:=recorded plays them as recorded.
+epe in place of recorded_epe, which the launch names (the bag cannot show
+it). covariances:=recorded plays them as recorded.
 
 Commands to the robot (drive commands, the gamepad, lights) are never
 played under their names: on the robot's ROS_DOMAIN_ID they would drive

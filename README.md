@@ -195,7 +195,8 @@ ros2 launch pilsbot_navigation replay.launch.py bag:=<bag> start_heading:=90 rat
 ```
 
 Runs `localization.launch.py backend:=ekf` on a recorded drive: a
-Kohlfahrt log, or a legacy log after the legacy-log converter. `ros2 bag
+Kohlfahrt log from the Humble robot, or a legacy log after the legacy-log
+converter (a Kohlfahrt log with current frames, but no IMU). `ros2 bag
 play --clock` plays the bag with its own time as `/clock`, and every node
 runs with `use_sim_time`. `robot_state_publisher` publishes the **current**
 URDF (`hardware:=real`, `robot_profile`), its moving frames from the bag's
@@ -238,16 +239,24 @@ recorded; MCAP or sqlite3, a bag directory or a single file.
     (HDOP × epe)², with the epe of the fix quality. Every bag so far was
     recorded with the driver's defaults (4 m, an SBAS fix 0.1 m: trusted to
     10 cm); `bag_covariances` puts in today's 2.1 m and 1.7 m (spec
-    pilsbot_vscode_ws#41) and keeps the HDOP. Bags recorded after
-    pilsbot/pilsbot_gnss_receiver#2 need `recorded_epe:=current`. Fixes
-    with a covariance of their own (`DIAGONAL_KNOWN`: the sim's relay, a
-    receiver's GST) stay as they are.
+    pilsbot_vscode_ws#41) and keeps the HDOP. **Bags recorded after
+    pilsbot/pilsbot_gnss_receiver#2 need `recorded_epe:=current`**: the
+    bag cannot show its epe, and the default would scale their fixes by
+    0.28 and their SBAS fixes by 289. The launch says which epe it assumes.
+    Fixes with a covariance of their own (`DIAGONAL_KNOWN`: the sim's
+    relay) stay as they are. So do fixes from a receiver that sends GST:
+    the driver then puts the receiver's standard deviations in place of
+    the epe, still times the HDOP and still `APPROXIMATED`, so
+    `bag_covariances` scales only fixes whose east, north and vertical
+    variances are an epe's 1 : 1 : 16. No bag so far has GST (the M8 does
+    not send it by default, the Foxy line's `u-blox.yaml` configured none).
 
   `covariances:=recorded` plays both as recorded, e.g. to compare.
-- **Kohlfahrt logs and legacy logs.** A Kohlfahrt log from the Humble
-  robot has `/imu/data` and the EKF fuses its yaw rate; a legacy log
+- **With and without the IMU.** A Kohlfahrt log from the Humble robot has
+  `/imu/data` and the EKF fuses its yaw rate; a converted legacy log
   (odometry and GNSS) replays without it, and the launch says so.
-  `exclude_topics:=/imu/data` replays a Kohlfahrt log without the IMU, to
+  `exclude_topics:=/imu/data` replays a Kohlfahrt log from the Humble robot
+  without the IMU, to
   compare. The launch stops with a message when the bag lacks `/tf`,
   `/odom` or `/fix`.
 - **Legacy logs** (Foxy: sqlite3, Foxy's message definitions and frames,
@@ -416,11 +425,12 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   scenario. `replay.launch.py` on `test/data/replay_citysim_block`, a drive
   recorded in `citysim_block` with every topic of `recording.yaml` while the
   localisation ran (heading west, 27 m, a left turn, 10 m south; 3 MB), in
-  copies written in the test: as a Kohlfahrt log (as recorded), as a legacy
-  log after the legacy-log converter (no `/imu/data`, no localisation
-  topics, no `map` -> `odom`, an older URDF's `/tf_static`, the Foxy line's
-  `/odom` covariances and `nmea_navsat_driver`'s default epe on `/fix`, with
-  an SBAS stretch), and without `/joint_states`. The estimate must stay
+  copies written in the test: as a Kohlfahrt log from the Humble robot (as
+  recorded), as a legacy log after the legacy-log converter (no
+  `/imu/data`, no localisation topics, no `map` -> `odom`, an older URDF's
+  `/tf_static`, the Foxy line's `/odom` covariances and
+  `nmea_navsat_driver`'s default epe on `/fix`, with an SBAS stretch and an
+  HDOP that changes every second), and without `/joint_states`. The estimate must stay
   within 10° and 6 m of the recorded ground truth from 25 m on, and (with
   the IMU) within 1 m and 3° of the `/odometry/global` recorded live; the
   initialiser must reset once; `map` -> `odom`, `/odometry/global` and
