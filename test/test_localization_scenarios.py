@@ -8,8 +8,8 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from localization_scenarios import AGREEMENT_FROM, BACKENDS, check_from, CHECK_FROM, \
-    MAX_STEERING, MIN_TRACK, runs, SCENARIOS  # noqa: E402, I100
+from localization_scenarios import AGREEMENT_FROM, AGREEMENT_SPAN, BACKENDS, check_from, \
+    CHECK_FROM, MAX_STEERING, MIN_TRACK, runs, SCENARIOS  # noqa: E402, I100
 
 
 def driven(route):
@@ -73,12 +73,12 @@ def test_the_ekf_is_checked_from_25_m_with_an_unknown_heading():
             assert check_from('ekf', name) == 25.0
 
 
-def test_rtabmap_is_checked_from_15_m():
-    # Measured in the review of #13: within 3.9 deg and 2.4 m from 15 m on.
-    assert CHECK_FROM['rtabmap'] == 15.0
+def test_rtabmap_is_checked_from_20_m():
+    # 15 deg off until 18 m in one of eight runs; 4.4 deg at worst from 20 m.
+    assert CHECK_FROM['rtabmap'] == 20.0
     for name, scenario in SCENARIOS.items():
         if 'rtabmap' in scenario['backends']:
-            assert check_from('rtabmap', name) == 15.0
+            assert check_from('rtabmap', name) == 20.0
 
 
 def test_rtabmap_is_checked_well_after_its_map_frame_can_be_placed():
@@ -104,8 +104,8 @@ def test_a_route_starts_standing_and_drives_past_the_check(backend, name):
     assert route[0][0] == 'wait' and route[0][1] >= 5.0, 'the controllers activate after 5 s'
     assert driven(route) >= check_from(backend, name) + 5.0
     if backend == 'rtabmap':
-        # Compared with the EKF beside it from AGREEMENT_FROM.
-        assert driven(route) >= AGREEMENT_FROM + 5.0
+        # Compared with the EKF beside it from AGREEMENT_FROM (or its reset).
+        assert driven(route) >= AGREEMENT_FROM + AGREEMENT_SPAN
 
 
 @pytest.mark.parametrize('name', list(SCENARIOS))

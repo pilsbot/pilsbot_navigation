@@ -12,14 +12,16 @@ BACKENDS = ('rtabmap', 'ekf')
 # pilsbot/pilsbot_vscode_ws#41): heading <= 10 deg and position <= 6 m from
 # 25 m driven on, where the EKF's heading initialiser has reset it (after
 # 20 m); with start_heading (ekf only), the same from the start of the
-# drive. rtabmap is checked from 15 m (#9 allows tighter checks where the
-# runs support them): its GNSS priors fix its heading long before that. In
-# the review of #13 it was within 3.9 deg and 2.4 m from 15 m on in all four
-# scenarios (6.3-8.4 deg at 10 m), and its map frame was placed (after
-# MIN_TRACK) after 6.3 m (8.3 and 14.3 m in earlier runs).
+# drive. rtabmap is checked from 20 m (#9 allows tighter checks where the
+# runs support them). From 15 m it is not safe: in the review of #13 it was
+# within 3.9 deg and 2.4 m from 15 m on in all four scenarios, but in one
+# of the next four runs its heading stayed 15 deg off until 18 m (180 deg;
+# 30.6 deg at 10.3 m in another). From 20 m on the worst of those eight
+# runs was 4.4 deg and 3.3 m. Its map frame was placed (after MIN_TRACK)
+# after 6.3 to 14.3 m.
 HEADING_TOLERANCE = math.radians(10.0)
 POSITION_TOLERANCE = 6.0
-CHECK_FROM = {'ekf': 25.0, 'rtabmap': 15.0}
+CHECK_FROM = {'ekf': 25.0, 'rtabmap': 20.0}
 FROM_LL_TOLERANCE = 0.1  # m, at 100 m from the origin
 ROUND_TRIP_TOLERANCE = 0.001  # m, toLL then fromLL
 
@@ -29,10 +31,18 @@ MIN_TRACK = 5.0
 
 # backend:=rtabmap runs also start the ekf backend beside it (under a
 # namespace, without map -> odom) on the same sensor data: the two must
-# agree from where both are checked on (the EKF from 25 m).
+# agree from where both are checked on (the EKF from 25 m), and not before
+# the reference EKF's heading initialiser has reset it (its GNSS input
+# starts only once rtabmap_map is placed: it reset after 20.3 to 25.3 m).
+# Both follow the same GNSS: 0.26-0.78 m apart on average, at most 1.09 m,
+# in five runs (the spike: 0.67 m mean, 2.25 m max). The heading tolerance
+# is the two backends' worst heading errors added: the EKF's 7.7 deg (the
+# spike), rtabmap's 4.4 deg; measured at most 8.2 deg apart.
 AGREEMENT_FROM = CHECK_FROM['ekf']
 AGREEMENT_POSITION = 3.0  # m
-AGREEMENT_HEADING = math.radians(10.0)
+AGREEMENT_HEADING = math.radians(12.0)
+# m of driving over which they are compared, at least.
+AGREEMENT_SPAN = 5.0
 
 # Steering angles at 1 m/s up to this (rad) do not run away
 # (pilsbot/pilsbot_simulation#22); turns are set while standing.

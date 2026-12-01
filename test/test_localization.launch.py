@@ -8,7 +8,7 @@
 # pilsbot/pilsbot_simulation#22) while the test compares map ->
 # base_footprint with Gazebo's ground truth. The tolerances were agreed
 # after the M3 spike (pilsbot/pilsbot_navigation#8, #9): heading <= 10 deg
-# and position <= 6 m, checked from 25 m driven on (ekf; rtabmap from 15
+# and position <= 6 m, checked from 25 m driven on (ekf; rtabmap from 20
 # m); with start_heading (ekf only), from the start. There must be an
 # estimate from there on. Gazebo's world frame is east-north at the site
 # origin (Bremen Marktplatz) like map, so the ground truth needs no
@@ -16,10 +16,12 @@
 #
 # backend:=rtabmap runs also start the ekf backend beside rtabmap, under
 # the namespace /ekf_reference with publish_tf:=false, on the same sensor
-# data: from 25 m on the two estimates must agree within 3 m and 10 deg
-# (the spike's rtabmap - EKF: 0.67 m mean, 2.25 m max). Its navsat_transform
-# takes the antenna's lever arm (0.3 m) from tf's map -> base_footprint,
-# which is rtabmap's: its GNSS input starts once rtabmap_map is placed.
+# data: from 25 m on (and after the reference's reset) the two estimates
+# must agree within 3 m and 12 deg (the spike's rtabmap - EKF: 0.67 m mean,
+# 2.25 m max) over at least 5 m. Its navsat_transform takes the antenna's
+# lever arm (0.3 m) from tf's map -> base_footprint, which is rtabmap's:
+# its GNSS input, and so its heading initialiser, starts once rtabmap_map
+# is placed.
 #
 # Then: fromLL of points 100 m east and north of the origin within 0.1 m
 # (map has the UTM scale, 4 cm per 100 m short), toLL -> fromLL round trips
@@ -31,9 +33,9 @@
 # After the shutdown, the package's own nodes must have exited with 0.
 #
 # Needs Gazebo Fortress (ign), ros_gz, gz_ros2_control, pilsbot_simulation,
-# citysim, robot_localization and (backend:=rtabmap) rtabmap. About 2
-# minutes per ekf run; with the cameras the sim runs at about 0.2 of real
-# time, so an rtabmap run takes about 4 minutes. Skipped where those are
+# citysim, robot_localization and (backend:=rtabmap) rtabmap. About a
+# minute per ekf run; with the cameras the sim runs slower than real time,
+# so an rtabmap run takes about 3 minutes. Skipped where those are
 # missing, or
 # with PILSBOT_SKIP_GAZEBO_TESTS=1; `colcon test --ctest-args -LE gazebo`
 # leaves it out as well. PILSBOT_LOCALIZATION_BACKENDS and
@@ -71,8 +73,8 @@ from tf2_msgs.msg import TFMessage
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from localization_scenarios import AGREEMENT_FROM, AGREEMENT_HEADING, AGREEMENT_POSITION, \
-    check_from, FROM_LL_TOLERANCE, HEADING_TOLERANCE, MIN_TRACK, POSITION_TOLERANCE, \
-    ROUND_TRIP_TOLERANCE, runs, SCENARIOS  # noqa: E402, I100
+    AGREEMENT_SPAN, check_from, FROM_LL_TOLERANCE, HEADING_TOLERANCE, MIN_TRACK, \
+    POSITION_TOLERANCE, ROUND_TRIP_TOLERANCE, runs, SCENARIOS  # noqa: E402, I100
 from sim_test_support import gazebo_unavailable, ground_truth_bridge, GroundTruth, \
     launch_file, NothingLeftBehind, partition_actions  # noqa: E402
 from wgs84 import enu_to_lat_lon, lat_lon_to_enu  # noqa: E402
@@ -351,7 +353,7 @@ class TestLocalization(unittest.TestCase):
             return
         stamp, x, y, yaw = estimate
         reference = self.reference_at(stamp) if backend == 'rtabmap' else None
-        if reference is not None and self.driven >= AGREEMENT_FROM:
+        if reference is not None and self.driven >= AGREEMENT_FROM and self.reference_resets:
             self.agreement.append((self.driven, math.hypot(x - reference[0], y - reference[1]),
                                    abs(angle_difference(yaw, reference[2]))))
         truth = self.ground_truth_at(stamp)
@@ -635,15 +637,20 @@ class TestLocalization(unittest.TestCase):
         worst_heading = max(self.agreement, key=lambda entry: entry[2])
         reference = [entry for entry in self.reference_log if entry[0] >= AGREEMENT_FROM]
         self.node.get_logger().info(
-            f'{run}: rtabmap - reference EKF from {AGREEMENT_FROM:g} m '
+            f'{run}: rtabmap - reference EKF from {self.agreement[0][0]:.1f} m '
             f'({len(self.agreement)} samples): position mean {np.mean(positions):.2f} m, max '
             f'{worst_position[1]:.2f} m at {worst_position[0]:.1f} m; heading max '
             f'{math.degrees(worst_heading[2]):.1f} deg at {worst_heading[0]:.1f} m. '
             f'Reference EKF - ground truth: worst '
             f'{max((entry[1] for entry in reference), default=math.nan):.2f} m, '
             f'{math.degrees(max((entry[2] for entry in reference), default=math.nan)):.1f} deg')
-        self.assertLess(self.agreement[0][0], AGREEMENT_FROM + 1.0,
+        # From AGREEMENT_FROM, or from the reference's reset if later.
+        start = max([AGREEMENT_FROM] + [driven for driven, _ in self.reference_resets])
+        self.assertLess(self.agreement[0][0], start + 1.0,
                         f'{run}: compared only from {self.agreement[0][0]:.1f} m')
+        self.assertGreaterEqual(self.agreement[-1][0] - self.agreement[0][0], AGREEMENT_SPAN,
+                                f'{run}: compared over {self.agreement[0][0]:.1f} to '
+                                f'{self.agreement[-1][0]:.1f} m only')
         self.assertLessEqual(worst_position[1], AGREEMENT_POSITION,
                              f'{run}: rtabmap and the EKF {worst_position[1]:.2f} m apart at '
                              f'{worst_position[0]:.1f} m driven')
