@@ -32,7 +32,12 @@ def ros():
     executor = SingleThreadedExecutor(context=context)
     namespace = f'/bag_tf_filter_test_{os.getpid()}_{time.monotonic_ns()}'
     yield context, executor, namespace
+    # Destroy the nodes before their context: left to the garbage collector
+    # after rclpy.shutdown, they can crash the interpreter at exit.
+    nodes = executor.get_nodes()
     executor.shutdown()
+    for node in nodes:
+        node.destroy_node()
     rclpy.shutdown(context=context)
 
 
