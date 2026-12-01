@@ -17,8 +17,9 @@ BACKENDS = ('rtabmap', 'ekf')
 # within 3.9 deg and 2.4 m from 15 m on in all four scenarios, but in one
 # of the next four runs its heading stayed 15 deg off until 18 m (180 deg;
 # 30.6 deg at 10.3 m in another). From 20 m on the worst of 11 further
-# runs was 5.3 deg and 3.8 m. Its map frame was placed (after MIN_TRACK)
-# after 6.3 to 14.3 m on an idle machine.
+# runs was 5.3 deg and 3.8 m, and of 4 more after the second review 7.2
+# deg and 3.7 m. Its map frame was placed (after MIN_TRACK) after 6.3 to
+# 14.3 m on an idle machine.
 # The risk of 20 m rather than the agreed 25 m: the run also needs an
 # estimate from 21 m on (test_0), so a placement after 21 m fails it. On a
 # busy machine rtabmap can get no images for a minute or more (#7): then
