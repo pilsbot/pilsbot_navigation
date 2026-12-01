@@ -375,7 +375,8 @@ class TestLocalization(unittest.TestCase):
         self.report_gnss_error()
         for distance in (0, 2, 5, 10, 15, 20, 25, 30, 35, 40):
             at = [entry for entry in self.drive_log if entry[0] >= distance]
-            if at:
+            # rtabmap's estimate exists only once rtabmap_map is placed.
+            if at and at[0][0] < distance + 1.0:
                 self.node.get_logger().info(
                     f'{run}: at {at[0][0]:.1f} m: position error {at[0][1]:.2f} m, '
                     f'heading error {math.degrees(at[0][2]):.1f} deg')
