@@ -3,13 +3,20 @@
 import importlib.util
 
 from launch import LaunchContext
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
 from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
 from launch_ros.utilities import evaluate_parameters
 
 
 def expand(launch_file, **arguments):
-    """Declare the arguments and run the OpaqueFunctions, like `ros2 launch` does."""
+    """
+    Declare the arguments and run the OpaqueFunctions, like `ros2 launch` does.
+
+    Actions whose condition is false are left out; an included launch file
+    is expanded in place, after its launch arguments are set (Humble's
+    IncludeLaunchDescription does not scope them). Returns the context and
+    the remaining actions (the nodes, typically) in order.
+    """
     spec = importlib.util.spec_from_file_location(launch_file.stem.replace('.', '_'),
                                                   launch_file)
     module = importlib.util.module_from_spec(spec)
@@ -21,10 +28,19 @@ def expand(launch_file, **arguments):
     actions = []
     while pending:
         entity = pending.pop(0)
+        condition = getattr(entity, 'condition', None)
+        if condition is not None and not condition.evaluate(context):
+            continue
         if isinstance(entity, DeclareLaunchArgument):
             entity.visit(context)  # applies the default and checks the choices
         elif isinstance(entity, OpaqueFunction):
             pending[:0] = entity.visit(context) or []
+        elif isinstance(entity, IncludeLaunchDescription):
+            for name, value in entity.launch_arguments:
+                context.launch_configurations[evaluate(context, name)] = \
+                    evaluate(context, value)
+            source = entity.launch_description_source
+            pending[:0] = source.get_launch_description(context).entities
         else:
             actions.append(entity)
     return context, actions

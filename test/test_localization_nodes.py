@@ -482,7 +482,7 @@ def start_offset(context, executor, namespace, fake, **parameters):
 
 
 def drive_north(graph, origin, metres, first_id=1, map_id=0):
-    """rtabmap's nodes with fixes and priors, a metre apart, north from the origin."""
+    """Add rtabmap nodes with fixes and priors a metre apart, north from the origin."""
     graph.drive(origin, first_id, map_id, (0.0, 0.0), math.pi / 2, int(metres) + 1)
 
 

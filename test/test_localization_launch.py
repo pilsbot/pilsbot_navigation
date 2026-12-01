@@ -23,6 +23,11 @@ NAVSAT = ('robot_localization', 'navsat_transform_node')
 HEADING_INITIALISER = ('pilsbot_navigation', 'heading_initialiser.py')
 FIRST_FIX_DATUM = ('pilsbot_navigation', 'first_fix_datum.py')
 GNSS_GUARD = ('pilsbot_navigation', 'gnss_odometry_guard.py')
+OFFSET = ('pilsbot_navigation', 'rtabmap_map_offset.py')
+RTABMAP = ('rtabmap_slam', 'rtabmap')
+RGBD_SYNC = ('rtabmap_sync', 'rgbd_sync')
+STEREO_SYNC = ('rtabmap_sync', 'stereo_sync')
+BACKENDS = ['rtabmap', 'ekf']
 # navsat_transform's GNSS positions before the guard.
 UNGUARDED = '/navsat_transform/odometry/gps'
 
@@ -48,11 +53,15 @@ class Started:
         self.remappings = {evaluate(context, source): evaluate(context, target)
                            for source, target in node._Node__remappings or []}
         self.parameters = merged_parameters(context, node._Node__parameters)
+        self.arguments = [evaluate(context, argument)
+                          for argument in node._Node__arguments or []]
 
 
 def nodes(**arguments):
-    """{(package, executable): Started} of every node the launch starts."""
+    """{(package, executable): Started} of every node the launch starts (default ekf)."""
     arguments.setdefault('backend', 'ekf')
+    if arguments['backend'] is None:
+        del arguments['backend']  # the launch file's default
     context, actions = expand(**arguments)
     started = {}
     for action in actions:
@@ -71,6 +80,10 @@ def navsat(**arguments):
     return nodes(**arguments)[NAVSAT]
 
 
+def rtabmap_nodes(**arguments):
+    return nodes(backend='rtabmap', **arguments)
+
+
 def diagonal(matrix):
     assert len(matrix) == 15 * 15
     for row in range(15):
@@ -87,9 +100,8 @@ def flags(*true):
 
 # --- Backends -------------------------------------------------------------------
 
-def test_rtabmap_is_the_default_backend_and_not_implemented_yet():
-    with pytest.raises(RuntimeError, match=r'backend:=rtabmap.*not implemented yet.*#9'):
-        expand()
+def test_rtabmap_is_the_default_backend():
+    assert set(nodes(backend=None)) == {RTABMAP, RGBD_SYNC, NAVSAT, OFFSET}
 
 
 def test_the_ekf_backend_runs_one_ekf_navsat_transform_and_the_heading_initialiser():
@@ -102,11 +114,15 @@ def test_an_unknown_backend_fails_the_launch(value):
         expand(backend=value)
 
 
-def test_the_nodes_are_in_the_root_namespace():
+@pytest.mark.parametrize('backend', BACKENDS)
+def test_the_localisation_nodes_are_in_the_root_namespace(backend):
     # /fromLL, /toLL, /set_pose and /datum are the services and topic the
-    # spec names.
-    for node in nodes().values():
-        assert node.namespace in ('', '/', None)
+    # spec names; rtabmap's nodes are mapping.launch.py's, under /rtabmap.
+    for key, node in nodes(backend=backend, datum='first_fix').items():
+        if key[0].startswith('rtabmap_'):
+            assert node.namespace == 'rtabmap'
+        else:
+            assert node.namespace in ('', '/', None), key
 
 
 # --- The EKF (ekf_filter_node) ------------------------------------------------------
@@ -351,15 +367,17 @@ def test_the_heading_initialiser_resets_the_ekf_after_20_m():
 
 # --- Sim time -----------------------------------------------------------------------
 
+@pytest.mark.parametrize('backend', BACKENDS)
 @pytest.mark.parametrize('arguments', [{}, {'datum': 'first_fix'}])
-def test_wall_time_by_default(arguments):
-    for node in nodes(**arguments).values():
+def test_wall_time_by_default(backend, arguments):
+    for node in nodes(backend=backend, **arguments).values():
         assert node.parameters['use_sim_time'] is False
 
 
+@pytest.mark.parametrize('backend', BACKENDS)
 @pytest.mark.parametrize('arguments', [{}, {'datum': 'first_fix'}])
-def test_use_sim_time_reaches_every_node(arguments):
-    for node in nodes(use_sim_time='true', **arguments).values():
+def test_use_sim_time_reaches_every_node(backend, arguments):
+    for node in nodes(backend=backend, use_sim_time='true', **arguments).values():
         assert node.parameters['use_sim_time'] is True
 
 
@@ -367,3 +385,88 @@ def test_use_sim_time_reaches_every_node(arguments):
 def test_an_unknown_use_sim_time_value_fails_the_launch(value):
     with pytest.raises(RuntimeError, match='"use_sim_time"'):
         expand(backend='ekf', use_sim_time=value)
+
+
+# --- backend:=rtabmap --------------------------------------------------------------
+
+def test_the_rtabmap_backend_runs_rtabmap_navsat_transform_and_the_offset():
+    # No EKF, no heading initialiser (rtabmap finds the heading from its
+    # GNSS priors), no GNSS guard (nothing fuses navsat's odometry/gps).
+    assert set(rtabmap_nodes()) == {RTABMAP, RGBD_SYNC, NAVSAT, OFFSET}
+
+
+def test_rtabmap_maps_with_gnss_priors_in_rtabmap_map():
+    # mapping.launch.py gps:=true map_frame:=rtabmap_map; rtabmap publishes
+    # rtabmap_map -> odom, the offset node map -> rtabmap_map.
+    node = rtabmap_nodes()[RTABMAP]
+    parameters = node.parameters
+
+    assert parameters['map_frame_id'] == 'rtabmap_map'
+    assert parameters['odom_frame_id'] == 'odom'
+    assert parameters['frame_id'] == 'base_footprint'
+    assert parameters['publish_tf'] is True
+    assert node.remappings['gps/fix'] == '/fix'
+    assert parameters['Optimizer/PriorsIgnored'] == 'false'
+    assert parameters['Optimizer/Strategy'] == '1'
+
+
+@pytest.mark.parametrize('arguments, check', [
+    ({'input': 'stereo'}, lambda started: STEREO_SYNC in started and RGBD_SYNC not in started),
+    ({'sync': 'exact'}, lambda started: started[RGBD_SYNC].parameters['approx_sync'] is False),
+    ({'delete_db_on_start': 'true'}, lambda started: '-d' in started[RTABMAP].arguments),
+    ({'database_path': '/tmp/m.db'},
+     lambda started: started[RTABMAP].parameters['database_path'] == '/tmp/m.db'),
+])
+def test_mapping_launch_arguments_reach_rtabmap(arguments, check):
+    assert check(rtabmap_nodes(**arguments))
+
+
+def test_the_offset_node_places_rtabmap_map_in_map():
+    node = rtabmap_nodes()[OFFSET]
+
+    assert node.name == 'rtabmap_map_offset'
+    assert node.parameters['map_frame'] == 'map'
+    assert node.parameters['rtabmap_frame'] == 'rtabmap_map'
+    assert node.parameters['base_frame'] == 'base_footprint'
+    # rtabmap's heading is fixed by the GNSS from some metres on (the spike:
+    # 8 deg off after 4 m).
+    assert node.parameters['min_track'] == 5.0
+    assert node.remappings == {
+        'get_map_data': '/rtabmap/rtabmap/get_map_data',
+        'fromLL': '/fromLL',
+        'toLL': '/toLL',
+        'odometry/filtered': '/odometry/filtered',
+    }
+
+
+def test_navsat_transform_reads_the_offset_nodes_robot_pose():
+    # Its transform (fromLL, toLL) needs one odometry/filtered; its
+    # /gps/filtered is that pose as a fix. Its odometry/gps has no reader.
+    assert rtabmap_nodes()[NAVSAT].remappings == {
+        'gps/fix': '/fix',
+        'odometry/filtered': '/odometry/filtered',
+        'odometry/gps': UNGUARDED,
+        'gps/filtered': '/gps/filtered',
+    }
+
+
+@pytest.mark.parametrize('arguments', [{}, {'site': 'bremen_marktplatz'}, {'datum': 'first_fix'}])
+def test_navsat_transform_is_configured_alike_under_both_backends(arguments):
+    # map means the same under both backends.
+    assert rtabmap_nodes(**arguments)[NAVSAT].parameters == navsat(**arguments).parameters
+
+
+def test_rtabmap_with_datum_first_fix():
+    started = rtabmap_nodes(datum='first_fix')
+
+    assert FIRST_FIX_DATUM in started
+    assert started[NAVSAT].parameters['wait_for_datum'] is False
+    assert started[NAVSAT].remappings['imu'] == '/navsat_transform/unused_imu'
+
+
+@pytest.mark.parametrize('degrees', ['90', '0'])
+def test_start_heading_is_for_the_ekf_backend(degrees):
+    # rtabmap takes its heading from the GNSS priors; a start heading would
+    # be silently ignored.
+    with pytest.raises(RuntimeError, match=r'start_heading.*backend:=ekf'):
+        expand(backend='rtabmap', start_heading=degrees)
