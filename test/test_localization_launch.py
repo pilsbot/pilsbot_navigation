@@ -30,6 +30,11 @@ STEREO_SYNC = ('rtabmap_sync', 'stereo_sync')
 BACKENDS = ['rtabmap', 'ekf']
 # navsat_transform's GNSS positions before the guard.
 UNGUARDED = '/navsat_transform/odometry/gps'
+# The sensors, which stay at the root when the launch is pushed into a
+# namespace.
+SENSORS = {'/fix', '/odom', '/imu/data'}
+# Where the localisation test runs a reference EKF beside rtabmap.
+REFERENCE = '/ekf_reference'
 
 # robot_localization's state vector.
 X, Y, Z, ROLL, PITCH, YAW, VX, VY, VZ, VROLL, VPITCH, VYAW, AX, AY, AZ = range(15)
@@ -56,6 +61,15 @@ class Started:
         self.arguments = [evaluate(context, argument)
                           for argument in node._Node__arguments or []]
 
+    def resolve(self, name, namespace='/'):
+        """Return the topic or service the node's name means, in a pushed namespace."""
+        return in_namespace(self.remappings.get(name, name), namespace)
+
+
+def in_namespace(name, namespace='/'):
+    """Return a ROS name resolved in a namespace (an absolute name stays)."""
+    return name if name.startswith('/') else f'{namespace.rstrip("/")}/{name}'
+
 
 def nodes(**arguments):
     """{(package, executable): Started} of every node the launch starts (default ekf)."""
@@ -70,6 +84,19 @@ def nodes(**arguments):
         assert (node.package, node.executable) not in started
         started[node.package, node.executable] = node
     return started
+
+
+# The topics and services each node uses, by their names in the node.
+NAVSAT_NAMES = ['gps/fix', 'odometry/filtered', 'odometry/gps', 'gps/filtered', 'fromLL',
+                'toLL', 'datum']
+NAMES = {
+    EKF: ['odometry/filtered', 'set_pose'],
+    NAVSAT: NAVSAT_NAMES + ['imu'],
+    GNSS_GUARD: ['odometry/gps_unchecked', 'odometry/gps'],
+    HEADING_INITIALISER: ['odom', 'fix', 'odometry/gps', 'fromLL', 'set_pose'],
+    FIRST_FIX_DATUM: ['fix', 'datum'],
+    OFFSET: ['get_map_data', 'fromLL', 'toLL', 'odometry/filtered'],
+}
 
 
 def ekf(**arguments):
@@ -141,6 +168,24 @@ def test_one_ekf_in_map_publishes_map_to_odom():
     assert parameters['publish_tf'] is True
 
 
+def test_publish_tf_false_runs_the_ekf_without_map_to_odom():
+    # Beside another node that gives odom its parent, e.g. as the reference
+    # beside backend:=rtabmap in the localisation test.
+    assert ekf(publish_tf='false').parameters['publish_tf'] is False
+
+
+@pytest.mark.parametrize('value', ['', 'True', 'no'])
+def test_an_unknown_publish_tf_value_fails_the_launch(value):
+    with pytest.raises(RuntimeError, match='"publish_tf"'):
+        expand(backend='ekf', publish_tf=value)
+
+
+def test_publish_tf_is_for_the_ekf_backend():
+    # rtabmap's map -> odom is the rtabmap backend's only one.
+    with pytest.raises(RuntimeError, match=r'publish_tf.*backend:=ekf'):
+        expand(backend='rtabmap', publish_tf='false')
+
+
 def test_the_ekf_runs_in_the_plane_at_30_hz():
     parameters = ekf().parameters
 
@@ -149,7 +194,7 @@ def test_the_ekf_runs_in_the_plane_at_30_hz():
 
 
 def test_the_ekf_output_is_odometry_global():
-    assert ekf().remappings['odometry/filtered'] == '/odometry/global'
+    assert ekf().resolve('odometry/filtered') == '/odometry/global'
 
 
 def test_the_ekf_fuses_odometry_vx_vy_and_yaw_rate():
@@ -174,7 +219,7 @@ def test_the_ekf_fuses_the_imus_yaw_rate_only():
 def test_the_ekf_fuses_gnss_positions_from_navsat_transform():
     parameters = ekf().parameters
 
-    assert parameters['odom1'] == '/odometry/gps'
+    assert in_namespace(parameters['odom1']) == '/odometry/gps'
     assert parameters['odom1_config'] == flags(X, Y)
 
 
@@ -257,11 +302,16 @@ def test_navsat_transform_flattens_and_publishes_the_filtered_position():
 
 
 def test_navsat_transform_reads_fix_and_the_ekf_and_feeds_the_guard():
-    assert navsat().remappings == {
+    node = navsat()
+
+    assert {name: node.resolve(name) for name in NAVSAT_NAMES} == {
         'gps/fix': '/fix',
         'odometry/filtered': '/odometry/global',
         'odometry/gps': UNGUARDED,
         'gps/filtered': '/gps/filtered',
+        'fromLL': '/fromLL',
+        'toLL': '/toLL',
+        'datum': '/datum',
     }
 
 
@@ -273,8 +323,8 @@ def test_the_gnss_guard_passes_navsats_positions_on_to_the_ekf(arguments):
     node = nodes(**arguments)[GNSS_GUARD]
 
     assert node.name == 'gnss_odometry_guard'
-    assert node.remappings == {'odometry/gps_unchecked': UNGUARDED,
-                               'odometry/gps': '/odometry/gps'}
+    assert node.resolve('odometry/gps_unchecked') == UNGUARDED
+    assert node.resolve('odometry/gps') == '/odometry/gps'
 
 
 # --- Sites and datum:=first_fix --------------------------------------------------
@@ -333,8 +383,9 @@ def test_datum_first_fix_takes_the_origin_from_the_first_fix():
     # its IMU input stays unconnected.
     assert parameters['wait_for_datum'] is False
     assert 'datum' not in parameters
-    assert started[NAVSAT].remappings['imu'] == '/navsat_transform/unused_imu'
-    assert started[FIRST_FIX_DATUM].remappings == {'fix': '/fix', 'datum': '/datum'}
+    assert started[NAVSAT].resolve('imu') == '/navsat_transform/unused_imu'
+    assert started[FIRST_FIX_DATUM].resolve('fix') == '/fix'
+    assert started[FIRST_FIX_DATUM].resolve('datum') == '/datum'
 
 
 def test_datum_site_is_the_default():
@@ -356,13 +407,45 @@ def test_the_heading_initialiser_resets_the_ekf_after_20_m():
     assert node.name == 'heading_initialiser'
     assert node.parameters['distance'] == 20.0
     assert node.parameters['yaw_variance'] == pytest.approx(START_HEADING_VARIANCE)
-    assert node.remappings == {
+    assert {name: node.resolve(name) for name in
+            ['odom', 'fix', 'odometry/gps', 'fromLL', 'set_pose']} == {
         'odom': '/odom',
         'fix': '/fix',
         'odometry/gps': '/odometry/gps',
         'fromLL': '/fromLL',
         'set_pose': '/set_pose',
     }
+
+
+@pytest.mark.parametrize('arguments', [{}, {'datum': 'first_fix'}, {'start_heading': '90'}])
+def test_the_ekf_backend_runs_in_a_pushed_namespace_on_the_root_sensors(arguments):
+    # Included under PushRosNamespace (the localisation test runs it so,
+    # with publish_tf:=false, as a reference beside backend:=rtabmap), the
+    # EKF's nodes connect to each other inside the namespace and read the
+    # sensors at the root. tf is always /tf.
+    started = nodes(backend='ekf', **arguments)
+    names = {(key, name): node.resolve(name, REFERENCE)
+             for key, node in started.items() for name in NAMES[key]}
+    names.update({(EKF, parameter): in_namespace(started[EKF].parameters[parameter], REFERENCE)
+                  for parameter in ['odom0', 'imu0', 'odom1']})
+    inside = {name for name in names.values() if name.startswith(REFERENCE + '/')}
+
+    assert set(names.values()) - inside == SENSORS
+    # What one node offers, another uses.
+    assert names[EKF, 'odometry/filtered'] == names[NAVSAT, 'odometry/filtered'] == \
+        f'{REFERENCE}/odometry/global'
+    assert names[NAVSAT, 'odometry/gps'] == names[GNSS_GUARD, 'odometry/gps_unchecked']
+    assert names[GNSS_GUARD, 'odometry/gps'] == names[EKF, 'odom1'] == \
+        f'{REFERENCE}/odometry/gps'
+    assert names[NAVSAT, 'fromLL'] == f'{REFERENCE}/fromLL'
+    assert names[EKF, 'set_pose'] == f'{REFERENCE}/set_pose'
+    if HEADING_INITIALISER in started:
+        assert names[HEADING_INITIALISER, 'odometry/gps'] == names[EKF, 'odom1']
+        assert names[HEADING_INITIALISER, 'fromLL'] == names[NAVSAT, 'fromLL']
+        assert names[HEADING_INITIALISER, 'set_pose'] == names[EKF, 'set_pose']
+    if FIRST_FIX_DATUM in started:
+        assert names[FIRST_FIX_DATUM, 'datum'] == names[NAVSAT, 'datum'] == \
+            f'{REFERENCE}/datum'
 
 
 # --- Sim time -----------------------------------------------------------------------
@@ -462,7 +545,7 @@ def test_the_offset_node_places_rtabmap_map_in_map():
     # rtabmap's heading is fixed by the GNSS from some metres on (the spike:
     # 8 deg off after 4 m).
     assert node.parameters['min_track'] == 5.0
-    assert node.remappings == {
+    assert {name: node.resolve(name) for name in NAMES[OFFSET]} == {
         'get_map_data': '/rtabmap/rtabmap/get_map_data',
         'fromLL': '/fromLL',
         'toLL': '/toLL',
@@ -473,11 +556,16 @@ def test_the_offset_node_places_rtabmap_map_in_map():
 def test_navsat_transform_reads_the_offset_nodes_robot_pose():
     # Its transform (fromLL, toLL) needs one odometry/filtered; its
     # /gps/filtered is that pose as a fix. Its odometry/gps has no reader.
-    assert rtabmap_nodes()[NAVSAT].remappings == {
+    node = rtabmap_nodes()[NAVSAT]
+
+    assert {name: node.resolve(name) for name in NAVSAT_NAMES} == {
         'gps/fix': '/fix',
         'odometry/filtered': '/odometry/filtered',
         'odometry/gps': UNGUARDED,
         'gps/filtered': '/gps/filtered',
+        'fromLL': '/fromLL',
+        'toLL': '/toLL',
+        'datum': '/datum',
     }
 
 
@@ -492,7 +580,7 @@ def test_rtabmap_with_datum_first_fix():
 
     assert FIRST_FIX_DATUM in started
     assert started[NAVSAT].parameters['wait_for_datum'] is False
-    assert started[NAVSAT].remappings['imu'] == '/navsat_transform/unused_imu'
+    assert started[NAVSAT].resolve('imu') == '/navsat_transform/unused_imu'
 
 
 @pytest.mark.parametrize('degrees', ['90', '0'])
