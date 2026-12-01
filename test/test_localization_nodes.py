@@ -615,3 +615,25 @@ def test_min_track_is_a_parameter(ros):
     start_offset(context, executor, namespace, fake, min_track=1.5)
 
     assert spin_until(executor, lambda: fake.offsets(), 5.0)
+
+
+def test_an_unanswered_call_is_given_up(ros):
+    # rtabmap restarted, or its service is gone: the node asks again
+    # instead of waiting for ever.
+    context, executor, namespace = ros
+    fake = FakeRtabmapNavsat(context, executor, namespace)
+    drive_north(fake.graph, enu_to_lat_lon(MARKTPLATZ, *START), 12.0)
+    node = start_offset(context, executor, namespace, fake, call_timeout=0.5)
+    assert spin_until(executor, lambda: node.navsat_ready, 5.0)
+    unanswered = []
+    answering = node.map_data.call_async
+
+    def never_answered(request):
+        unanswered.append(request)
+        return rclpy.task.Future()
+
+    node.map_data.call_async = never_answered
+    assert spin_until(executor, lambda: len(unanswered) >= 2, 3.0), 'not asked again'
+
+    node.map_data.call_async = answering
+    assert spin_until(executor, lambda: fake.offsets(), 5.0)
