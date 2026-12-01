@@ -6,20 +6,18 @@ import math
 from pathlib import Path
 import sys
 
-from geometry_msgs.msg import Pose
 import numpy as np
 import pytest
-from rtabmap_msgs.msg import Link, MapData, Node
+from rtabmap_msgs.msg import MapData
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pilsbot_navigation.rtabmap_origin import gnss_origin, origin_of  # noqa: E402, I100
+from rtabmap_graph import Graph, GRAVITY, POSE_PRIOR  # noqa: E402
 from wgs84 import ecef, enu_axes, enu_to_lat_lon, geodetic, lat_lon_to_enu  # noqa: E402
 
 MARKTPLATZ = (53.0758, 8.8072)
 EARTH_RADIUS = 6371000.0
-# rtabmap's link types (rtabmap/core/Link.h).
-NEIGHBOR, POSE_PRIOR, GRAVITY = 0, 7, 9
 
 
 def metres_between(a, b):
@@ -63,64 +61,6 @@ def test_the_origin_is_found_at_the_fixes_altitude():
 
 
 # --- gnss_origin: which prior, of which session ----------------------------------
-
-def pose(x, y):
-    message = Pose()
-    message.position.x = x
-    message.position.y = y
-    message.orientation.w = 1.0
-    return message
-
-
-class Graph:
-    """A MapData as get_map_data(graph_only) returns it, built node by node."""
-
-    def __init__(self):
-        self.data = MapData()
-
-    def node(self, node_id, map_id, odom, fix=None, error=4.24, altitude=6.75):
-        node = Node()
-        node.id = node_id
-        node.map_id = map_id
-        node.pose = pose(*odom)
-        if fix is not None:
-            node.data.gps.stamp = 100.0 + node_id
-            node.data.gps.latitude, node.data.gps.longitude = fix
-            node.data.gps.altitude = altitude
-            node.data.gps.error = error
-        self.data.nodes.append(node)
-        self.data.graph.poses_id.append(node_id)
-        self.data.graph.poses.append(pose(*odom))
-        if len(self.data.nodes) > 1:
-            self.link(self.data.nodes[-2].id, node_id, NEIGHBOR)
-
-    def link(self, from_id, to_id, link_type, east=0.0, north=0.0, z=0.0):
-        link = Link()
-        link.from_id = from_id
-        link.to_id = to_id
-        link.type = link_type
-        link.transform.translation.x = east
-        link.transform.translation.y = north
-        link.transform.translation.z = z
-        link.transform.rotation.w = 1.0
-        self.data.graph.links.append(link)
-
-    def prior(self, node_id, origin, fix):
-        """rtabmap's GNSS prior on a node: the fix's east-north from origin, z its altitude."""
-        east, north = lat_lon_to_enu(origin, *fix)
-        self.link(node_id, node_id, POSE_PRIOR, east, north, 6.75)
-
-    def drive(self, origin, first_id, map_id, start, heading, count, spacing=1.0,
-              fix_noise=(0.0, 0.0)):
-        """count nodes `spacing` m apart from start along heading, each with a fix and its prior."""
-        for i in range(count):
-            odom = (i * spacing, 0.0)
-            east = start[0] + i * spacing * math.cos(heading) + fix_noise[0]
-            north = start[1] + i * spacing * math.sin(heading) + fix_noise[1]
-            fix = enu_to_lat_lon(origin, east, north)
-            self.node(first_id + i, map_id, odom, fix)
-            self.prior(first_id + i, origin, fix)
-
 
 def fix_of(node):
     return node.data.gps.latitude, node.data.gps.longitude
