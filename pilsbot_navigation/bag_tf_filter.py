@@ -66,6 +66,7 @@ class BagTfFilter(Node):
 
     def kept(self, message):
         kept = []
+        first_drops = {}  # why -> [parent -> child dropped for the first time]
         for transform in message.transforms:
             parent, child = transform.header.frame_id, transform.child_frame_id
             why = self.filter.drops(parent, child)
@@ -81,8 +82,10 @@ class BagTfFilter(Node):
                     f'below {self.filter.frames.root}: dropped. A Foxy bag? Convert it with '
                     'pilsbot_log_tools\' convert_legacy_bag first.')
             else:
-                self.get_logger().info(
-                    f'dropping the bag\'s {parent} -> {child}: {WHY[why]}')
+                first_drops.setdefault(why, []).append(f'{parent} -> {child}')
+        for why, transforms in first_drops.items():
+            self.get_logger().info(
+                f'dropping the bag\'s {", ".join(transforms)}: {WHY[why]}')
         return kept
 
     def on_tf(self, message):
