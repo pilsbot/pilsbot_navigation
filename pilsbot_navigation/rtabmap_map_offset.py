@@ -42,7 +42,6 @@ import time
 from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import Odometry
 import rclpy
-from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.time import Time
 from robot_localization.srv import FromLL, ToLL
@@ -51,6 +50,7 @@ import tf2_ros
 from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
 
 from pilsbot_navigation.rtabmap_origin import gnss_origin
+from pilsbot_navigation.spinning import spin_until_shutdown
 
 # The offset is published again when the origin's fromLL moved by more.
 OFFSET_TOLERANCE = 0.01  # m
@@ -260,11 +260,4 @@ class RtabmapMapOffset(Node):
 
 def main():
     rclpy.init()
-    node = RtabmapMapOffset()
-    try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.try_shutdown()
+    spin_until_shutdown(RtabmapMapOffset())

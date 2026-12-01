@@ -29,8 +29,9 @@ navsat_transform stops publishing unplaced positions.
 
 from nav_msgs.msg import Odometry
 import rclpy
-from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+
+from pilsbot_navigation.spinning import spin_until_shutdown
 
 
 def is_unplaced(message):
@@ -76,11 +77,4 @@ class GnssOdometryGuard(Node):
 
 def main():
     rclpy.init()
-    node = GnssOdometryGuard()
-    try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.try_shutdown()
+    spin_until_shutdown(GnssOdometryGuard())

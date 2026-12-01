@@ -16,10 +16,11 @@ fix in; datum called.
 import math
 
 import rclpy
-from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from robot_localization.srv import SetDatum
 from sensor_msgs.msg import NavSatFix, NavSatStatus
+
+from pilsbot_navigation.spinning import spin_until_shutdown
 
 
 class FirstFixDatum(Node):
@@ -71,11 +72,4 @@ class FirstFixDatum(Node):
 
 def main():
     rclpy.init()
-    node = FirstFixDatum()
-    try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.try_shutdown()
+    spin_until_shutdown(FirstFixDatum())
