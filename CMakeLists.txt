@@ -54,12 +54,13 @@ if(BUILD_TESTING)
     LABELS "launch_test;gazebo")
   # Per backend and scenario (test/localization_scenarios.py) about 50 to 60
   # s of sim time in citysim_block, plus starting and stopping the sim: five
-  # ekf runs without cameras at about real time (some 3 min each), four
-  # rtabmap runs with the cameras at about 0.2 of real time (some 9 min
-  # each).
+  # ekf runs without cameras (about 1 min each), four rtabmap runs with the
+  # cameras and the reference EKF (about 3 min each): 1048 s in all on the
+  # development machine (2026-12-01), 1323 s while it was busy with other
+  # builds and tests. The timeout leaves more than twice that.
   add_launch_test(test/test_localization.launch.py
     RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
-    TIMEOUT 4200
+    TIMEOUT 3000
     LABELS "launch_test;gazebo")
 endif()
 

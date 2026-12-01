@@ -11,8 +11,10 @@ the first valid fix rtabmap stored with a node in this run
 node's fix in the database:
 
 - rtabmap takes a new origin in every run, also when it continues a database
-  (delete_db_on_start:=false): each session's priors are relative to its
-  own origin.
+  (delete_db_on_start:=false; Memory::clear() resets it): each session's
+  priors are relative to its own origin. mapping.launch.py therefore
+  refuses gps:=true with a continued database; should one be continued all
+  the same, the newest session's origin is the one rtabmap uses now.
 - The node that set it may be gone: while the robot stands, rtabmap drops
   each new node (RGBD/LinearUpdate). If node 1 had no fix, the first node
   with one usually is such a node.
