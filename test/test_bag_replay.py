@@ -65,8 +65,8 @@ URDF = """<?xml version="1.0"?>
 
 
 def bag(topics=None):
-    return Bag(uri='/bags/kohl', storage_id='', topics=dict(NEW_BAG_TOPICS if topics is None
-                                                             else topics))
+    topics = NEW_BAG_TOPICS if topics is None else topics
+    return Bag(uri='/bags/kohl', storage_id='', topics=dict(topics))
 
 
 # --- Which topics are played -------------------------------------------------------

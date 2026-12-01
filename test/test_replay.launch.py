@@ -27,7 +27,9 @@
 # driven on; pilsbot/pilsbot_navigation#8), the heading initialiser's one
 # reset, exactly one publisher of map -> odom (none of the bag's reach /tf),
 # /odometry/global and /gps/filtered from the replay's own nodes only, the
-# current URDF's frames, the player's /clock, and what the player plays.
+# replayed /odometry/global against the one recorded live (new_bag: within
+# 1 m and 3 deg), the current URDF's frames, the player's /clock, what the
+# player plays, and that it ends with the bag.
 #
 # No Gazebo: it needs robot_localization, robot_state_publisher and
 # pilsbot_description (xacro), and takes about two minutes per scenario.
@@ -84,6 +86,13 @@ SCENARIOS = {
     'old_bag': {'imu': False, 'localization_in_bag': False},
 }
 
+# The replayed estimate against the one the localisation published live
+# while the test bag was recorded (/odometry/global, at the same stamps):
+# the same EKF on the same data, only the timing of the callbacks differs.
+LIVE_POSITION_TOLERANCE = 1.0
+LIVE_HEADING_TOLERANCE = math.radians(3.0)
+END_MARGIN = 100_000_000  # ns
+
 # Wall-clock limits: the bag is 83 s long and plays at its own rate.
 START_TIMEOUT = 60.0
 PLAYBACK_TIMEOUT = 240.0
@@ -107,21 +116,28 @@ def replay_unavailable():
 # --- Reading and writing bags ------------------------------------------------------
 
 def read_messages(path, topics):
-    """[(topic, receive time ns, message)] of the given topics, in bag order."""
+    """
+    Read a bag's messages of the given topics and the time of its last message.
+
+    Returns [(topic, receive time ns, message)] in bag order, and the
+    receive time of the bag's last message of any topic.
+    """
     reader = rosbag2_py.SequentialReader()
     reader.open(rosbag2_py.StorageOptions(uri=str(path), storage_id=''),
                 rosbag2_py.ConverterOptions('cdr', 'cdr'))
     types = {topic.name: topic.type for topic in reader.get_all_topics_and_types()}
     messages = []
+    last = 0
     while reader.has_next():
         topic, data, t = reader.read_next()
+        last = max(last, t)
         if topic in topics:
             messages.append((topic, t, deserialize_message(data, get_message(types[topic]))))
-    return messages
+    return messages, last
 
 
 def old_transforms(topic, message):
-    """An old bag's /tf and /tf_static: no map -> odom, an older URDF's static frames."""
+    """Turn /tf and /tf_static into an old bag's: no map -> odom, an older URDF's frames."""
     kept = []
     for transform in message.transforms:
         pair = (transform.header.frame_id, transform.child_frame_id)
@@ -211,10 +227,16 @@ def stamp_ns(stamp):
 
 
 class Recorded:
-    """What the scenario's bag holds: ground truth, odometry distance, map -> odom."""
+    """
+    What the scenario's bag holds, and what the localisation estimated live.
+
+    Ground truth, odometry distance and map -> odom from the scenario's bag;
+    the estimate the localisation published live in the sim from the test
+    bag (its /odometry/global).
+    """
 
     def __init__(self, path):
-        messages = read_messages(path, {GROUND_TRUTH, '/odom', '/tf'})
+        messages, self.end_ns = read_messages(path, {GROUND_TRUTH, '/odom', '/tf'})
         # Ground truth: stamped on arrival in the sim (its stamp is the sim
         # time it arrived at the driver), sorted by stamp.
         self.truth = sorted(
@@ -238,18 +260,33 @@ class Recorded:
             (stamp_ns(t.header.stamp), t.transform.translation.x, t.transform.translation.y)
             for topic, _, m in messages if topic == '/tf' for t in m.transforms
             if (t.header.frame_id, t.child_frame_id) == ('map', 'odom')}
-        self.end_ns = max(self.truth_stamps[-1], self.driven_stamps[-1])
+        live, _ = read_messages(FIXTURE, {'/odometry/global'})
+        self.live = sorted((stamp_ns(m.header.stamp), m.pose.pose.position.x,
+                            m.pose.pose.position.y, yaw_of(m.pose.pose.orientation))
+                           for _, _, m in live)
+        self.live_stamps = [entry[0] for entry in self.live]
 
-    def truth_at(self, ns):
-        """Ground truth (x, y, yaw) interpolated at ns, or None outside the bag."""
-        i = bisect.bisect_left(self.truth_stamps, ns)
-        if i == 0 or i >= len(self.truth):
+    @staticmethod
+    def interpolate(stamps, poses, ns):
+        """Return (x, y, yaw) interpolated at ns, or None outside or in a gap."""
+        i = bisect.bisect_left(stamps, ns)
+        if i < len(poses) and stamps[i] == ns:
+            return poses[i][1:]
+        if i == 0 or i >= len(poses):
             return None
-        (t0, x0, y0, a0), (t1, x1, y1, a1) = self.truth[i - 1], self.truth[i]
+        (t0, x0, y0, a0), (t1, x1, y1, a1) = poses[i - 1], poses[i]
         if t1 - t0 > 0.2e9:
-            return None  # a gap in the ground truth
+            return None
         f = (ns - t0) / (t1 - t0)
         return (x0 + f * (x1 - x0), y0 + f * (y1 - y0), a0 + f * angle_difference(a1, a0))
+
+    def truth_at(self, ns):
+        """Return the ground truth (x, y, yaw) at ns, or None outside the bag."""
+        return self.interpolate(self.truth_stamps, self.truth, ns)
+
+    def live_at(self, ns):
+        """Return the live estimate (x, y, yaw) at ns (the EKF at 30 Hz), or None."""
+        return self.interpolate(self.live_stamps, self.live, ns)
 
     def driven_at(self, ns):
         i = bisect.bisect_right(self.driven_stamps, ns)
@@ -268,14 +305,17 @@ class TestReplay(unittest.TestCase):
         cls.tf_listener = tf2_ros.TransformListener(cls.tf_buffer, cls.node)
         cls.clock_ns = 0
         cls.set_poses = []
-        cls.global_odometry = 0
+        cls.global_odometry = []  # (stamp ns, x, y, yaw)
         cls.filtered_fixes = 0
         cls.map_to_odom = []
         cls.links = {'/tf': set(), '/tf_static': set()}
         cls.publishers = None  # sampled during playback
         cls.estimates = []  # (driven, position error, heading error, stamp ns)
         cls._recorded = None  # the class lives on from scenario to scenario
-        cls.node.create_subscription(Clock, '/clock', cls.on_clock, 10)
+        # The player publishes /clock best effort (rclcpp's ClockQoS).
+        cls.node.create_subscription(
+            Clock, '/clock', cls.on_clock,
+            QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
         cls.node.create_subscription(TFMessage, '/tf', lambda m: cls.on_tf('/tf', m), 100)
         cls.node.create_subscription(
             TFMessage, '/tf_static', lambda m: cls.on_tf('/tf_static', m),
@@ -308,7 +348,9 @@ class TestReplay(unittest.TestCase):
 
     @classmethod
     def on_global_odometry(cls, message):
-        cls.global_odometry += 1
+        pose = message.pose.pose
+        cls.global_odometry.append((stamp_ns(message.header.stamp), pose.position.x,
+                                    pose.position.y, yaw_of(pose.orientation)))
 
     @classmethod
     def on_filtered_fix(cls, message):
@@ -369,11 +411,16 @@ class TestReplay(unittest.TestCase):
             self.sample(recorded)
             self.sample_publishers(recorded)
 
-        played = self.spin_until(lambda: self.clock_ns >= recorded.end_ns, PLAYBACK_TIMEOUT,
-                                 every)
+        # The player's last /clock is up to one clock period before the
+        # bag's last message.
+        played = self.spin_until(lambda: self.clock_ns >= recorded.end_ns - END_MARGIN,
+                                 PLAYBACK_TIMEOUT, every)
         self.assertTrue(played, f'{scenario}: the bag did not play to its end '
                                 f'({self.clock_ns * 1e-9:.1f} of {recorded.end_ns * 1e-9:.1f} s)')
         self.assertIsNotNone(self.publishers, 'the graph was never sampled during playback')
+        # The player ends with the bag; the localisation keeps running.
+        self.assertTrue(self.spin_until(lambda: not self.publishers_of('/clock'), 20.0),
+                        'the player did not end with the bag')
 
         for distance in (0, 10, 20, 25, 30, 35, 40, 45):
             at = [entry for entry in self.estimates if entry[0] >= distance]
@@ -434,7 +481,7 @@ class TestReplay(unittest.TestCase):
         self.assertNotIn('/navsat_transform', tf_publishers)
 
     def test_3_the_localisation_topics_come_from_the_replay_only(self, scenario):
-        self.assertGreater(self.global_odometry, 100, 'no /odometry/global')
+        self.assertGreater(len(self.global_odometry), 100, 'no /odometry/global')
         self.assertGreater(self.filtered_fixes, 100, 'no /gps/filtered')
         self.assertEqual(self.publishers['/odometry/global'], {'/ekf_filter_node'})
         self.assertEqual(self.publishers['/gps/filtered'], {'/navsat_transform'})
@@ -471,7 +518,33 @@ class TestReplay(unittest.TestCase):
         self.lookup('steering_axle', 'front_axle')
         self.lookup('odom', 'base_footprint')
 
-    def test_6_the_bags_own_static_frames_are_kept(self, scenario):
+    def test_6_the_estimate_is_the_one_recorded_live(self, scenario):
+        # Without the IMU (old_bag) the EKF has less to fuse than it had
+        # live: compared and logged, with the ground-truth tolerances.
+        recorded = self.recorded(scenario)
+        pairs = []
+        for stamp, x, y, yaw in self.global_odometry:
+            if recorded.driven_at(stamp) < CHECK_FROM:
+                continue
+            live = recorded.live_at(stamp)
+            if live is None:
+                continue
+            pairs.append((math.hypot(x - live[0], y - live[1]),
+                          abs(angle_difference(yaw, live[2]))))
+        self.assertGreater(len(pairs), 100, 'too few replayed estimates to compare')
+        position = max(pair[0] for pair in pairs)
+        heading = max(pair[1] for pair in pairs)
+        self.node.get_logger().info(
+            f'{scenario}: replayed against live /odometry/global at {len(pairs)} stamps from '
+            f'{CHECK_FROM} m on: at most {position:.3f} m, {math.degrees(heading):.2f} deg apart')
+        if SCENARIOS[scenario]['imu']:
+            self.assertLessEqual(position, LIVE_POSITION_TOLERANCE)
+            self.assertLessEqual(heading, LIVE_HEADING_TOLERANCE)
+        else:
+            self.assertLessEqual(position, POSITION_TOLERANCE)
+            self.assertLessEqual(heading, HEADING_TOLERANCE)
+
+    def test_7_the_bags_own_static_frames_are_kept(self, scenario):
         if scenario != 'old_bag':
             self.skipTest('only the old bag has a frame the URDF does not have')
         self.assertEqual(self.lookup('base_link', LEGACY_FRAME), (0.0, 0.0, 0.7))

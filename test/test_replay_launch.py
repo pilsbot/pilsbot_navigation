@@ -37,7 +37,7 @@ OLD_BAG = {topic: kind for topic, kind in NEW_BAG.items()
 
 
 def write_bag(path, topics):
-    """An MCAP bag directory with the given topics and no messages."""
+    """Write an MCAP bag directory with the given topics and no messages."""
     writer = rosbag2_py.SequentialWriter()
     writer.open(rosbag2_py.StorageOptions(uri=str(path), storage_id='mcap'),
                 rosbag2_py.ConverterOptions('cdr', 'cdr'))
@@ -82,7 +82,8 @@ class Launched:
 
     def localization(self):
         [include] = self.of_type(IncludeLaunchDescription)
-        path = include.launch_description_source.location
+        source = include.launch_description_source
+        path = evaluate(self.context, source._LaunchDescriptionSource__location)
         arguments = {evaluate(self.context, name): evaluate(self.context, value)
                      for name, value in include.launch_arguments}
         return Path(path), arguments
@@ -131,9 +132,9 @@ def test_a_bag_without_what_the_localisation_needs_stops_the_launch(tmp_path, mi
         Launched(bag=str(path))
 
 
-@pytest.mark.parametrize('name, value', [('rate', '0'), ('rate', 'fast'),
-                                          ('start_offset', '-3'), ('delay', '-1'),
-                                          ('exclude_topics', 'imu/data')])
+@pytest.mark.parametrize('name, value', [
+    ('rate', '0'), ('rate', 'fast'), ('start_offset', '-3'), ('delay', '-1'),
+    ('exclude_topics', 'imu/data')])
 def test_bad_values_stop_the_launch(new_bag, name, value):
     with pytest.raises(RuntimeError, match=name):
         Launched(bag=str(new_bag), **{name: value})
@@ -226,8 +227,8 @@ def test_robot_state_publisher_reads_the_bags_joint_states(new_bag):
     assert remappings.get('joint_states', '/joint_states') == '/joint_states'
 
 
-def test_the_tf_filter_knows_the_urdf_and_whether_the_bag_has_joint_states(tmp_path,
-                                                                            new_bag):
+def test_the_tf_filter_knows_the_urdf_and_whether_the_bag_has_joint_states(
+        tmp_path, new_bag):
     launched = Launched(bag=str(new_bag))
     parameters = launched.parameters('bag_tf_filter.py')
 
