@@ -708,8 +708,9 @@ class TestReplay(unittest.TestCase):
                 # The sim's relay: its own covariance, no HDOP in it.
                 expected = (SIM_FIX_VARIANCE, SIM_FIX_VARIANCE, 4 * SIM_FIX_VARIANCE)
                 expected_kind = NavSatFix.COVARIANCE_TYPE_DIAGONAL_KNOWN
-            if kind != expected_kind or \
-                    not all(math.isclose(a, b, rel_tol=1e-9) for a, b in zip(covariance, expected)):
+            close = all(math.isclose(value, want, rel_tol=1e-9)
+                        for value, want in zip(covariance, expected))
+            if kind != expected_kind or not close:
                 wrong.append((status, stamp.sec, covariance, kind, expected))
         self.assertEqual(wrong, [], f'{len(wrong)} of {len(self.fixes)} fixes')
         statuses = {status for status, _, _, _ in self.fixes}

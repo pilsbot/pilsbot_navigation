@@ -45,6 +45,7 @@ from launch.event_handlers import OnProcessExit
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from sensor_msgs.msg import NavSatStatus
 
 from pilsbot_navigation import bag_covariances, bag_replay
 
@@ -179,6 +180,36 @@ def bag_covariances_node(context):
                     ('odom', '/odom'), ('fix', '/fix')])
 
 
+def epe_text(epe):
+    return (f'{epe[NavSatStatus.STATUS_FIX]:g} m, '
+            f'SBAS {epe[NavSatStatus.STATUS_SBAS_FIX]:g} m')
+
+
+def recorded_epe_message(recorded_epe):
+    """
+    Say which epe the bag's fixes are taken to have, and what the other choice is for.
+
+    The bag cannot tell: an nmea_navsat_driver fix holds (HDOP * epe)^2,
+    not the epe.
+    """
+    default = bag_covariances.DRIVER_DEFAULT_EPE
+    current = bag_covariances.CURRENT_EPE
+    if recorded_epe == 'current':
+        return (f'Check recorded_epe: the bag\'s fixes are taken as recorded with today\'s epe '
+                f'({epe_text(current)}; recorded_epe:=current), as on the robot after '
+                'pilsbot/pilsbot_gnss_receiver#2. A bag from before needs '
+                f'recorded_epe:=driver_default ({epe_text(default)}).')
+    factors = {status: (current[status] / default[status]) ** 2 for status in default}
+    return (f'Check recorded_epe: the bag\'s fixes are taken as recorded with '
+            f'nmea_navsat_driver\'s default epe ({epe_text(default)}; '
+            'recorded_epe:=driver_default), as every bag recorded before '
+            'pilsbot/pilsbot_gnss_receiver#2 reached the robot. A bag recorded with today\'s '
+            f'epe ({epe_text(current)}) needs recorded_epe:=current: this launch would scale '
+            f'its fixes by x {factors[NavSatStatus.STATUS_FIX]:.3g} and its SBAS fixes by '
+            f'x {factors[NavSatStatus.STATUS_SBAS_FIX]:.3g}, so the EKF would all but '
+            'ignore GNSS while SBAS is on.')
+
+
 def default_domain():
     """Whether the replay runs on the default ROS domain, which a running robot shares."""
     if os.environ.get('ROS_LOCALHOST_ONLY', '') == '1':
@@ -248,8 +279,10 @@ def launch_setup(context):
                         'would drive a robot on this ROS_DOMAIN_ID (commands:=true plays '
                         f'them under {bag_replay.BAG_PREFIX}).')
     if current_covariances:
+        recorded_epe = LaunchConfiguration('recorded_epe').perform(context)
         messages.append('/odom and /fix with today\'s covariances (bag_covariances; '
-                        f'recorded_epe:={LaunchConfiguration("recorded_epe").perform(context)}).')
+                        f'recorded_epe:={recorded_epe}).')
+        messages.append(recorded_epe_message(recorded_epe))
     else:
         messages.append('/odom and /fix with their recorded covariances '
                         '(covariances:=recorded).')

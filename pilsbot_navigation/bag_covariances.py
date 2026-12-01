@@ -13,17 +13,24 @@ recorded, and the EKF weighs them by these:
   (pilsbot/pilsbot_hw_ros#22). Every message gets them.
 - /fix: nmea_navsat_driver's covariance from a GGA sentence is
   (HDOP * epe)^2 per horizontal axis and (4 * HDOP * epe)^2 vertically,
-  with the epe of the GGA fix quality (its parameters epe_quality1 for a
-  fix of its own, epe_quality2 for an SBAS fix). The epe the bag was
-  recorded with (recorded_epe: 'driver_default', the driver's defaults,
-  which every bag so far has, since no u-blox.yaml set any; or 'current')
-  is replaced by the current one, CURRENT_EPE: the covariance scales by
-  (current / recorded)^2, the HDOP stays. The driver's default for an SBAS
-  fix is 0.1 m, which made the EKF trust it to 10 cm. Fixes whose
-  covariance has no HDOP in it stay as they are: DIAGONAL_KNOWN or KNOWN
-  (the receiver's own estimate from GST, or the sim's relay), UNKNOWN, no
-  fix, and GBAS (the driver's epe differs per GGA quality there, the status
-  does not tell which; the M8 has no RTK or DGPS).
+  type APPROXIMATED, with the epe of the GGA fix quality (its parameters
+  epe_quality1 for a fix of its own, epe_quality2 for an SBAS fix). The
+  epe the bag was recorded with (recorded_epe: 'driver_default', the
+  driver's defaults, which every bag so far has, since no u-blox.yaml set
+  any; or 'current') is replaced by the current one, CURRENT_EPE: the
+  covariance scales by (current / recorded)^2, the HDOP stays. The
+  driver's default for an SBAS fix is 0.1 m, which made the EKF trust it
+  to 10 cm. Other fixes stay as they are: other covariance types
+  (DIAGONAL_KNOWN or KNOWN: the sim's relay; UNKNOWN), no fix, GBAS (the
+  driver's epe differs per GGA quality there, the status does not tell
+  which; the M8 has no RTK or DGPS), and APPROXIMATED fixes whose east,
+  north and vertical variances are not 1 : 1 : 16. These come from a
+  receiver that sends GST: the driver then puts the receiver's standard
+  deviations in place of the epe, still times the HDOP and still
+  APPROXIMATED, and they differ per axis. A GST estimate that happens to be
+  1 : 1 : 2 in standard deviations cannot be told from an epe and is
+  scaled. No bag so far has GST: the M8 does not send it by default and
+  the Foxy line's u-blox.yaml configured nothing.
 
 replay.launch.py plays the bag's /odom and /fix on bag/odom and bag/fix;
 this node publishes them on odom and fix. Parameters:
@@ -50,6 +57,10 @@ CURRENT_EPE = {NavSatStatus.STATUS_FIX: 2.1, NavSatStatus.STATUS_SBAS_FIX: 1.7}
 RECORDED_EPE = {'driver_default': DRIVER_DEFAULT_EPE, 'current': CURRENT_EPE}
 # Covariance types whose covariance is the driver's (HDOP * epe)^2.
 HDOP_COVARIANCE_TYPES = (NavSatFix.COVARIANCE_TYPE_APPROXIMATED,)
+# The driver's epe covariance: east and north (HDOP * epe)^2, vertical
+# (2 * HDOP * (2 * epe))^2, nothing off the diagonal.
+EPE_VERTICAL_RATIO = 16.0
+EPE_SHAPE_TOLERANCE = 1e-6  # relative
 
 STATUS_NAMES = {NavSatStatus.STATUS_NO_FIX: 'no fix', NavSatStatus.STATUS_FIX: 'fix',
                 NavSatStatus.STATUS_SBAS_FIX: 'SBAS fix', NavSatStatus.STATUS_GBAS_FIX: 'GBAS fix'}
@@ -88,11 +99,21 @@ def with_covariances(odometry, pose_diagonal, twist_diagonal):
     return odometry
 
 
+def has_epe_shape(covariance):
+    """Whether the covariance is the driver's from an epe, not from a GST estimate."""
+    east, north, vertical = covariance[0], covariance[4], covariance[8]
+    off_diagonal = [covariance[i] for i in (1, 2, 3, 5, 6, 7)]
+    return east > 0 and all(value == 0 for value in off_diagonal) and \
+        math.isclose(north, east, rel_tol=EPE_SHAPE_TOLERANCE) and \
+        math.isclose(vertical, EPE_VERTICAL_RATIO * east, rel_tol=EPE_SHAPE_TOLERANCE)
+
+
 def epe_scale(fix, recorded, current=CURRENT_EPE):
     """Return the factor that turns the fix's covariance into today's, or None to keep it."""
     status = fix.status.status
     if fix.position_covariance_type not in HDOP_COVARIANCE_TYPES or \
-            status not in recorded or status not in current:
+            status not in recorded or status not in current or \
+            not has_epe_shape(fix.position_covariance):
         return None
     return (current[status] / recorded[status]) ** 2
 
@@ -130,7 +151,7 @@ class BagCovariances(Node):
         self.recorded_epe = RECORDED_EPE[recorded]
         self.recorded_name = recorded
         self.seen_twist = set()  # recorded twist diagonals already logged
-        self.seen_fix = set()  # (status, covariance type) already logged
+        self.seen_fix = set()  # (status, covariance type, scaled) already logged
         self.odom = self.create_publisher(Odometry, 'odom', ODOM_DEPTH)
         self.fix = self.create_publisher(NavSatFix, 'fix', FIX_DEPTH)
         self.create_subscription(Odometry, 'bag/odom', self.on_odom, ODOM_DEPTH)
@@ -146,12 +167,18 @@ class BagCovariances(Node):
         self.odom.publish(with_covariances(message, self.pose_diagonal, self.twist_diagonal))
 
     def on_fix(self, message):
-        key = (message.status.status, message.position_covariance_type)
         scale = epe_scale(message, self.recorded_epe)
+        key = (message.status.status, message.position_covariance_type, scale is None)
         if key not in self.seen_fix:
             self.seen_fix.add(key)
             status = STATUS_NAMES.get(message.status.status, str(message.status.status))
-            if scale is None:
+            if scale is None and message.position_covariance_type in HDOP_COVARIANCE_TYPES \
+                    and message.status.status in self.recorded_epe:
+                self.get_logger().info(
+                    f'/fix ({status}): covariance as recorded: east, north and vertical '
+                    f'{diagonal_of(message.position_covariance, 3)} are not an epe\'s '
+                    '1 : 1 : 16 (the receiver\'s GST estimate)')
+            elif scale is None:
                 self.get_logger().info(
                     f'/fix ({status}, covariance type {message.position_covariance_type}): '
                     'covariance as recorded')
