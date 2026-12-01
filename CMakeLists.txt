@@ -20,6 +20,7 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_track_heading test/test_track_heading.py)
   ament_add_pytest_test(test_rtabmap_origin test/test_rtabmap_origin.py)
   ament_add_pytest_test(test_localization_scenarios test/test_localization_scenarios.py)
+  ament_add_pytest_test(test_spinning test/test_spinning.py)
   # The heading initialiser, first_fix_datum, gnss_odometry_guard and
   # rtabmap_map_offset as ROS nodes in the test process, each in its own
   # namespace, against fake navsat_transform (and rtabmap) services.
