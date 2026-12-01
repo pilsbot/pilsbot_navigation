@@ -227,10 +227,14 @@ cameras (as `mapping.launch.py`), `backend:=ekf` `/imu/data` (in
   position may be far off (from 180° off, the EKF alone may not converge).
   `start_heading` sets the EKF's start heading with (5°)² instead and
   skips the initialiser.
-- **Accuracy** (sim, M8-like GNSS errors): heading within 10° and position
-  within 6 m from 25 m driven on, with `start_heading` from the start. The
-  position error is mostly the GNSS receiver's slowly drifting error (about
-  2 m per axis); sidewalk-level precision needs rtabmap's map or the local
+- **Accuracy** (sim, M8-like GNSS errors, both backends): heading within
+  10° and position within 6 m from 25 m driven on, with `start_heading`
+  from the start (the localisation test's tolerances). Measured worst from
+  25 m on (`sensor_seed` 0, unknown start heading 0°/90°/180°/−90°):
+  `rtabmap` 3.4/1.8/3.1/1.5 m and 3.6°/1.1°/3.4°/1.0°, `ekf`
+  3.2/2.6/3.3/2.6 m and 3.9°/2.4°/4.1°/2.5°. The position error is mostly
+  the GNSS receiver's slowly drifting error (about 2 m per axis), which
+  both follow; sidewalk-level precision needs rtabmap's map or the local
   costmap.
 
 ## Costmaps: `config/costmaps.yaml`
