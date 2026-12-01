@@ -421,6 +421,37 @@ def test_mapping_launch_arguments_reach_rtabmap(arguments, check):
     assert check(rtabmap_nodes(**arguments))
 
 
+def test_rtabmap_starts_a_new_database_by_default():
+    # rtabmap 0.23 takes a new GNSS origin in every run, and a continued
+    # database's earlier priors are relative to the old one
+    # (test_mapping_launch.py, test_gps_refuses_to_continue_a_database).
+    assert '-d' in rtabmap_nodes()[RTABMAP].arguments
+
+
+def test_rtabmap_maps_into_its_own_database_by_default():
+    # Deleted at every start: not mapping.launch.py's map (~/.ros/rtabmap.db).
+    assert rtabmap_nodes()[RTABMAP].parameters['database_path'] == \
+        '~/.ros/rtabmap_localization.db'
+
+
+def test_rtabmap_refuses_to_continue_a_database():
+    # Before anything starts (mapping.launch.py would refuse it only after
+    # navsat_transform and the offset node have started).
+    with pytest.raises(RuntimeError, match=r'delete_db_on_start.*GNSS origin'):
+        expand(backend='rtabmap', delete_db_on_start='false')
+
+
+@pytest.mark.parametrize('backend', BACKENDS)
+@pytest.mark.parametrize('argument, value', [
+    ('gps', 'true'), ('gps', 'false'), ('map_frame', 'map'), ('map_frame', 'rtabmap_map')])
+def test_mapping_launch_arguments_set_here_are_refused(backend, argument, value):
+    # mapping.launch.py declares them, so `--show-args` lists them, but the
+    # include always sets gps:=true map_frame:=rtabmap_map: a value given
+    # would be silently ignored.
+    with pytest.raises(RuntimeError, match=f'{argument}.*localization.launch.py sets'):
+        expand(backend=backend, **{argument: value})
+
+
 def test_the_offset_node_places_rtabmap_map_in_map():
     node = rtabmap_nodes()[OFFSET]
 

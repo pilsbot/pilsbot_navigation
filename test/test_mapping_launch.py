@@ -56,6 +56,11 @@ def rtabmap(**arguments):
     return nodes(**arguments)[RTABMAP]
 
 
+def rtabmap_with_gps(**arguments):
+    """rtabmap with gps:=true, which needs a new database (delete_db_on_start:=true)."""
+    return rtabmap(gps='true', delete_db_on_start='true', **arguments)
+
+
 # --- What runs ---------------------------------------------------------------
 
 def test_depth_is_the_default_input():
@@ -229,6 +234,23 @@ def test_database_path_sets_the_database_file():
     assert parameters['database_path'] == '/tmp/test_map.db'
 
 
+@pytest.mark.parametrize('arguments', [{}, {'delete_db_on_start': 'false'}])
+def test_gps_refuses_to_continue_a_database(arguments):
+    # rtabmap 0.23 takes a new GNSS origin in every run: Memory::clear()
+    # resets Memory::_gpsOrigin, and Memory::createSignature() sets it from
+    # the first fix it stores (rtabmap 0.23.14, corelib/src/Memory.cpp). A
+    # continued database keeps the earlier sessions' priors, relative to
+    # their own origins; once a loop closure joins the sessions, the
+    # optimiser would fit priors that disagree by the distance between the
+    # two origins (pilsbot/pilsbot_navigation#9).
+    with pytest.raises(RuntimeError, match=r'gps:=true.*delete_db_on_start:=true'):
+        expand(gps='true', **arguments)
+
+
+def test_gps_maps_into_a_new_database():
+    assert '-d' in rtabmap_with_gps().arguments
+
+
 # --- Sim time ------------------------------------------------------------------
 
 @pytest.mark.parametrize('input_', ['depth', 'stereo'])
@@ -256,7 +278,7 @@ def test_the_graph_is_optimised_with_g2o(gps):
     # GTSAM, this build's default (Optimizer/Strategy 2), flipped the graph
     # with GNSS priors and an unknown start heading in the M3 spike (an 83 m
     # / 41 deg jump at standstill); g2o did not (pilsbot/pilsbot_navigation#9).
-    assert rtabmap(gps=gps).parameters['Optimizer/Strategy'] == '1'
+    assert rtabmap(gps=gps, delete_db_on_start='true').parameters['Optimizer/Strategy'] == '1'
 
 
 def test_without_gps_rtabmap_ignores_priors_and_reads_no_fixes():
@@ -269,7 +291,7 @@ def test_without_gps_rtabmap_ignores_priors_and_reads_no_fixes():
 
 
 def test_gps_puts_the_fixes_into_the_graph_as_priors():
-    node = rtabmap(gps='true')
+    node = rtabmap_with_gps()
 
     assert node.remappings['gps/fix'] == '/fix'
     assert node.parameters['Optimizer/PriorsIgnored'] == 'false'
@@ -280,7 +302,8 @@ def test_loop_closures_are_searched_near_the_gnss_position(gps):
     # Rtabmap/LoopGPS (rtabmap's default, explicit here): loop closure
     # candidates only within RGBD/LocalRadius of the current GNSS position,
     # against places that look alike far apart. Without fixes it does nothing.
-    assert rtabmap(gps=gps).parameters['Rtabmap/LoopGPS'] == 'true'
+    assert rtabmap(gps=gps, delete_db_on_start='true').parameters['Rtabmap/LoopGPS'] == \
+        'true'
 
 
 @pytest.mark.parametrize('value', ['', 'True', 'yes'])
@@ -290,13 +313,13 @@ def test_an_unknown_gps_value_fails_the_launch(value):
 
 
 def test_map_is_the_default_map_frame():
-    assert rtabmap(gps='true').parameters['map_frame_id'] == 'map'
+    assert rtabmap_with_gps().parameters['map_frame_id'] == 'map'
 
 
 def test_map_frame_renames_rtabmaps_map_frame():
     # localization.launch.py backend:=rtabmap: rtabmap's GNSS frame is east-
     # north at its own GNSS origin, rtabmap_map; map is the site's frame.
-    assert rtabmap(gps='true', map_frame='rtabmap_map').parameters['map_frame_id'] == \
+    assert rtabmap_with_gps(map_frame='rtabmap_map').parameters['map_frame_id'] == \
         'rtabmap_map'
 
 
