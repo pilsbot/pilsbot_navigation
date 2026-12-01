@@ -15,8 +15,15 @@ serves /fromLL and /toLL and publishes /gps/filtered. Without
 start_heading, the heading initialiser finds the start heading from the
 GNSS track after 20 m and resets the EKF once (/set_pose).
 
-backend:=rtabmap (the default by the spec): not implemented yet,
-pilsbot/pilsbot_navigation#9.
+backend:=rtabmap (default): mapping.launch.py with /fix as priors in
+rtabmap's graph (gps:=true; g2o), its map frame renamed rtabmap_map.
+rtabmap publishes rtabmap_map -> odom; rtabmap_map_offset publishes
+map -> rtabmap_map, fromLL of rtabmap's GNSS origin, once rtabmap's fixes
+span 5 m, and the robot's pose in map as /odometry/filtered, from which
+navsat_transform_node computes its transform (fromLL, toLL) and
+/gps/filtered. rtabmap finds the heading from its GNSS priors: no heading
+initialiser, and no start_heading. mapping.launch.py's arguments (input,
+sync, delete_db_on_start, database_path) pass through.
 
 site: a site file in config/sites/ by name (default bremen_marktplatz), or
 a path to one; its latitude and longitude are the site origin (navsat's
@@ -28,12 +35,15 @@ import math
 from pathlib import Path
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.conditions import LaunchConfigurationEquals
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 import yaml
 
-CONFIG = Path(__file__).resolve().parent.parent / 'config'
+LAUNCH = Path(__file__).resolve().parent
+CONFIG = LAUNCH.parent / 'config'
 SITES = CONFIG / 'sites'
 SITE_KEYS = {'name', 'latitude', 'longitude'}
 
@@ -45,16 +55,26 @@ START_HEADING_VARIANCE = math.radians(5.0) ** 2
 
 # navsat_transform_node's IMU input with datum:=first_fix: no topic.
 UNUSED_IMU = '/navsat_transform/unused_imu'
-# navsat_transform_node's GNSS positions in map, before gnss_odometry_guard.
+# navsat_transform_node's GNSS positions in map, before gnss_odometry_guard
+# (backend:=ekf; no reader under rtabmap).
 UNGUARDED_GNSS = '/navsat_transform/odometry/gps'
+# The robot's pose in map for navsat_transform_node: the EKF's output
+# (ekf), or rtabmap_map_offset's from tf (rtabmap).
+ROBOT_IN_MAP = {'ekf': '/odometry/global', 'rtabmap': '/odometry/filtered'}
+# rtabmap's map frame under backend:=rtabmap.
+RTABMAP_MAP = 'rtabmap_map'
+# m of odometry rtabmap's fixes must span before rtabmap_map is placed in
+# map: rtabmap's heading from its GNSS priors was 16 deg off after 2 m, 8
+# deg after 4 m in the M3 spike's 90 deg run (pilsbot/pilsbot_navigation#9).
+MIN_TRACK = 5.0
 
 
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(
             'backend', default_value='rtabmap', choices=['rtabmap', 'ekf'],
-            description='rtabmap: rtabmap with GNSS priors (not implemented yet, '
-                        'pilsbot/pilsbot_navigation#9). ekf: robot_localization on '
+            description='rtabmap: rtabmap on the cameras and odometry with GNSS priors '
+                        '(mapping.launch.py\'s arguments apply). ekf: robot_localization on '
                         'odometry, IMU and GNSS, no cameras.'),
         DeclareLaunchArgument(
             'use_sim_time', default_value='false', choices=['true', 'false'],
@@ -69,9 +89,16 @@ def generate_launch_description():
                         'GNSS fix (site is ignored).'),
         DeclareLaunchArgument(
             'start_heading', default_value='',
-            description='The robot\'s heading at the start, degrees, east-north (0 east, 90 '
-                        'north). Empty: unknown, found from the GNSS track after 20 m.'),
+            description='backend:=ekf: the robot\'s heading at the start, degrees, east-north '
+                        '(0 east, 90 north). Empty: unknown, found from the GNSS track after '
+                        '20 m.'),
         OpaqueFunction(function=launch_setup),
+        # After launch_setup, which stops the launch on a wrong argument.
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(str(LAUNCH / 'mapping.launch.py')),
+            launch_arguments={'use_sim_time': LaunchConfiguration('use_sim_time'),
+                              'gps': 'true', 'map_frame': RTABMAP_MAP}.items(),
+            condition=LaunchConfigurationEquals('backend', 'rtabmap')),
     ])
 
 
@@ -138,9 +165,9 @@ def ekf_node(use_sim_time, heading):
         remappings=[('odometry/filtered', '/odometry/global')])
 
 
-def navsat_node(use_sim_time, origin):
+def navsat_node(use_sim_time, origin, backend):
     parameters = node_parameters('navsat_transform')
-    remappings = [('gps/fix', '/fix'), ('odometry/filtered', '/odometry/global'),
+    remappings = [('gps/fix', '/fix'), ('odometry/filtered', ROBOT_IN_MAP[backend]),
                   ('odometry/gps', UNGUARDED_GNSS), ('gps/filtered', '/gps/filtered')]
     if origin is None:
         # first_fix_datum hands over the datum through /datum. Until then
@@ -187,20 +214,36 @@ def first_fix_datum_node(use_sim_time):
         remappings=[('fix', '/fix'), ('datum', '/datum')])
 
 
+def rtabmap_map_offset_node(use_sim_time):
+    return Node(
+        package='pilsbot_navigation', executable='rtabmap_map_offset.py',
+        name='rtabmap_map_offset', output='screen',
+        parameters=[{'use_sim_time': use_sim_time, 'map_frame': 'map',
+                     'rtabmap_frame': RTABMAP_MAP, 'base_frame': 'base_footprint',
+                     'min_track': MIN_TRACK}],
+        remappings=[('get_map_data', '/rtabmap/rtabmap/get_map_data'), ('fromLL', '/fromLL'),
+                    ('toLL', '/toLL'), ('odometry/filtered', ROBOT_IN_MAP['rtabmap'])])
+
+
 def launch_setup(context):
-    if LaunchConfiguration('backend').perform(context) == 'rtabmap':
-        raise RuntimeError(
-            'backend:=rtabmap is not implemented yet (pilsbot/pilsbot_navigation#9); '
-            'use backend:=ekf.')
+    backend = LaunchConfiguration('backend').perform(context)
     use_sim_time = LaunchConfiguration('use_sim_time').perform(context) == 'true'
     heading = start_heading(LaunchConfiguration('start_heading').perform(context))
+    if backend == 'rtabmap' and heading is not None:
+        raise RuntimeError(
+            'start_heading is for backend:=ekf: rtabmap takes the heading from its GNSS priors '
+            'and would ignore it. Leave it empty, or pass backend:=ekf.')
     first_fix = LaunchConfiguration('datum').perform(context) == 'first_fix'
     origin = None if first_fix else site_origin(LaunchConfiguration('site').perform(context))
 
-    nodes = [ekf_node(use_sim_time, heading), navsat_node(use_sim_time, origin),
-             gnss_odometry_guard_node(use_sim_time)]
-    if heading is None:
-        nodes.append(heading_initialiser_node(use_sim_time))
+    nodes = [navsat_node(use_sim_time, origin, backend)]
+    if backend == 'ekf':
+        nodes += [ekf_node(use_sim_time, heading), gnss_odometry_guard_node(use_sim_time)]
+        if heading is None:
+            nodes.append(heading_initialiser_node(use_sim_time))
+    else:
+        # mapping.launch.py, included after this function, adds rtabmap.
+        nodes.append(rtabmap_map_offset_node(use_sim_time))
     if first_fix:
         nodes.append(first_fix_datum_node(use_sim_time))
     return nodes
