@@ -62,13 +62,14 @@ install(DIRECTORY launch config
 )
 
 # localization.launch.py's own nodes: the heading initialiser,
-# first_fix_datum and the GNSS guard (Python package pilsbot_navigation,
-# scripts as executables).
+# first_fix_datum, the GNSS guard and rtabmap_map_offset (Python package
+# pilsbot_navigation, scripts as executables).
 ament_python_install_package(${PROJECT_NAME})
 install(PROGRAMS
   scripts/heading_initialiser.py
   scripts/first_fix_datum.py
   scripts/gnss_odometry_guard.py
+  scripts/rtabmap_map_offset.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

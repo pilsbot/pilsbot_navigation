@@ -16,7 +16,8 @@
   <buildtool_depend>ament_cmake_python</buildtool_depend>
 
   <exec_depend>depth_image_proc</exec_depend>
-  <!-- localization.launch.py's own nodes: the heading initialiser and first_fix_datum. -->
+  <!-- localization.launch.py's own nodes: the heading initialiser, first_fix_datum and
+       rtabmap_map_offset. -->
   <exec_depend>geographic_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <!-- image_proc's rectify/debayer nodes, for camera sources without
@@ -35,6 +36,8 @@
   <!-- localization.launch.py: ekf_node, navsat_transform_node and their services
        (ros-humble-robot-localization). -->
   <exec_depend>robot_localization</exec_depend>
+  <!-- rtabmap_map_offset: rtabmap's get_map_data service. -->
+  <exec_depend>rtabmap_msgs</exec_depend>
   <!-- mapping.launch.py: rtabmap and its image pairing (ros-humble-rtabmap-ros). -->
   <exec_depend>rtabmap_slam</exec_depend>
   <exec_depend>rtabmap_sync</exec_depend>
@@ -57,7 +60,6 @@
   <test_depend>pilsbot_simulation</test_depend>
   <test_depend>python3-pytest</test_depend>
   <test_depend>ros_gz_sim</test_depend>
-  <test_depend>rtabmap_msgs</test_depend>
   <test_depend>sensor_msgs_py</test_depend>
 
   <export>
