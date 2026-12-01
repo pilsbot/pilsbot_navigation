@@ -26,7 +26,7 @@
 #   does not have (legacy_mount); and the covariances of the Foxy line:
 #   /odom with the Foxy controller's (yaw rate variance 1000) and /fix as
 #   nmea_navsat_driver publishes it without epe settings ((HDOP * 4 m)^2,
-#   an SBAS fix (HDOP * 0.1 m)^2).
+#   an SBAS fix (HDOP * 0.1 m)^2), with an HDOP that changes every second.
 # - no_joint_states: as recorded without /joint_states: the URDF's moving
 #   frames come from the bag's /tf through bag_tf_filter.
 #
@@ -103,19 +103,19 @@ MAP_TO_ODOM_MARK = 1000.0
 # on the Foxy line, and nmea_navsat_driver's (HDOP * epe)^2 with its default
 # epe (Foxy's u-blox.yaml set none): 4 m for a fix of its own, 0.1 m for an
 # SBAS fix. The legacy log's fixes are SBAS fixes from SBAS_FROM to
-# SBAS_UNTIL seconds into the bag (on the turn), all with HDOP LEGACY_HDOP.
+# SBAS_UNTIL seconds into the bag (on the turn). Their HDOP changes with the
+# fix's stamp (legacy_hdop), so a covariance without it (epe^2) fails.
 FOXY_POSE_COVARIANCE = [0.001, 0.001, 1e6, 1e6, 1e6, 1000.0]
 FOXY_TWIST_COVARIANCE = [0.001, 0.001, 1e6, 1e6, 1e6, 1000.0]
 FOXY_EPE = {NavSatStatus.STATUS_FIX: 4.0, NavSatStatus.STATUS_SBAS_FIX: 0.1}
-LEGACY_HDOP = 1.0
+LEGACY_HDOPS = (0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.4, 1.6, 1.9)
 SBAS_FROM, SBAS_UNTIL = 40.0, 60.0
 # What the localisation must get instead: acker_diff_controller.yaml today
 # (pilsbot/pilsbot_hw_ros#22) and the current epe (2.1 m, SBAS 1.7 m;
 # spec pilsbot_vscode_ws#41). The sim's /fix (DIAGONAL_KNOWN, 4.5 m^2) has no
 # HDOP in it and stays as it is.
 CURRENT_TWIST_COVARIANCE = [4e-4, 1e-4, 1e6, 1e6, 1e6, 1e-4]
-CURRENT_FIX_VARIANCE = {NavSatStatus.STATUS_FIX: (LEGACY_HDOP * 2.1) ** 2,
-                        NavSatStatus.STATUS_SBAS_FIX: (LEGACY_HDOP * 1.7) ** 2}
+CURRENT_EPE = {NavSatStatus.STATUS_FIX: 2.1, NavSatStatus.STATUS_SBAS_FIX: 1.7}
 SIM_FIX_VARIANCE = 4.5
 
 # The front axle's steering in the turn (left 0.11 rad in the recording).
@@ -223,6 +223,11 @@ def scenario_transforms(topic, message, legacy):
     return TFMessage(transforms=kept) if kept else None
 
 
+def legacy_hdop(stamp):
+    """Return the legacy log's HDOP for a fix with this header stamp: one per second."""
+    return LEGACY_HDOPS[stamp.sec % len(LEGACY_HDOPS)]
+
+
 def legacy_odometry(message):
     """Give the odometry the Foxy controller's covariances."""
     message.pose.covariance = diagonal_matrix(FOXY_POSE_COVARIANCE)
@@ -235,8 +240,9 @@ def legacy_fix(message, seconds_into_bag):
     sbas = SBAS_FROM <= seconds_into_bag < SBAS_UNTIL
     message.status.status = NavSatStatus.STATUS_SBAS_FIX if sbas else NavSatStatus.STATUS_FIX
     epe = FOXY_EPE[message.status.status]
+    hdop = legacy_hdop(message.header.stamp)
     message.position_covariance = diagonal_matrix(
-        [(LEGACY_HDOP * epe) ** 2, (LEGACY_HDOP * epe) ** 2, (2 * LEGACY_HDOP * 2 * epe) ** 2])
+        [(hdop * epe) ** 2, (hdop * epe) ** 2, (2 * hdop * 2 * epe) ** 2])
     message.position_covariance_type = NavSatFix.COVARIANCE_TYPE_APPROXIMATED
     return message
 
@@ -399,7 +405,7 @@ class TestReplay(unittest.TestCase):
         cls.played_map_to_odom = 0  # the bag's (marked) map -> odom played to the filter
         cls.steering = 0.0  # the largest steering angle on /tf [rad]
         cls.odom_twist_covariances = set()  # twist covariance diagonals on /odom
-        cls.fix_variances = set()  # (status, east variance) on /fix
+        cls.fixes = []  # (status, stamp, covariance diagonal, covariance type) on /fix
         cls.links = {'/tf': set(), '/tf_static': set()}
         cls.publishers = None  # sampled during playback
         cls.estimates = []  # (driven, position error, heading error, stamp ns)
@@ -458,8 +464,10 @@ class TestReplay(unittest.TestCase):
 
     @classmethod
     def on_fix(cls, message):
-        cls.fix_variances.add((message.status.status,
-                               round(message.position_covariance[0], 6)))
+        covariance = message.position_covariance
+        cls.fixes.append((message.status.status, message.header.stamp,
+                          (covariance[0], covariance[4], covariance[8]),
+                          message.position_covariance_type))
 
     @classmethod
     def on_global_odometry(cls, message):
@@ -686,15 +694,32 @@ class TestReplay(unittest.TestCase):
         self.assertEqual(len(self.odom_twist_covariances), 1, self.odom_twist_covariances)
         [twist] = self.odom_twist_covariances
         self.assertEqual(list(twist), pytest.approx(CURRENT_TWIST_COVARIANCE))
+        self.assertGreater(len(self.fixes), 50, 'too few fixes on /fix')
+        wrong = []
+        for status, stamp, covariance, kind in self.fixes:
+            if SCENARIOS[scenario]['legacy']:
+                # nmea_navsat_driver's fixes with the current epe: a fix of
+                # its own 2.1 m, an SBAS fix 1.7 m (not 0.1 m), times the
+                # fix's HDOP; vertically (4 * HDOP * epe)^2.
+                hdop, epe = legacy_hdop(stamp), CURRENT_EPE[status]
+                expected = ((hdop * epe) ** 2, (hdop * epe) ** 2, (4 * hdop * epe) ** 2)
+                expected_kind = NavSatFix.COVARIANCE_TYPE_APPROXIMATED
+            else:
+                # The sim's relay: its own covariance, no HDOP in it.
+                expected = (SIM_FIX_VARIANCE, SIM_FIX_VARIANCE, 4 * SIM_FIX_VARIANCE)
+                expected_kind = NavSatFix.COVARIANCE_TYPE_DIAGONAL_KNOWN
+            if kind != expected_kind or \
+                    not all(math.isclose(a, b, rel_tol=1e-9) for a, b in zip(covariance, expected)):
+                wrong.append((status, stamp.sec, covariance, kind, expected))
+        self.assertEqual(wrong, [], f'{len(wrong)} of {len(self.fixes)} fixes')
+        statuses = {status for status, _, _, _ in self.fixes}
         if SCENARIOS[scenario]['legacy']:
-            # nmea_navsat_driver's fixes with the current epe: a fix of its
-            # own 2.1 m, an SBAS fix 1.7 m (not 0.1 m), times the HDOP.
-            expected = {(status, round(variance, 6))
-                        for status, variance in CURRENT_FIX_VARIANCE.items()}
+            self.assertEqual(statuses, set(CURRENT_EPE))
+            # Several HDOPs, none of them 1 alone: dropping the HDOP fails.
+            self.assertGreaterEqual(len({legacy_hdop(stamp) for _, stamp, _, _ in self.fixes}),
+                                    len(LEGACY_HDOPS))
         else:
-            # The sim's relay: its own covariance, no HDOP in it.
-            expected = {(NavSatStatus.STATUS_FIX, SIM_FIX_VARIANCE)}
-        self.assertEqual(self.fix_variances, expected)
+            self.assertEqual(statuses, {NavSatStatus.STATUS_FIX})
 
 
 @launch_testing.post_shutdown_test()

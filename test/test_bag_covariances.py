@@ -76,6 +76,21 @@ def nmea_fix(status=FIX, hdop=1.2, epe=4.0, covariance_type=APPROXIMATED):
     return message
 
 
+def gst_fix(status=FIX, hdop=1.2, lon_std=1.8, lat_std=1.3, alt_std=3.1):
+    """
+    Return a fix as nmea_navsat_driver publishes it from GGA after a GST sentence.
+
+    The driver then takes the receiver's standard deviations in place of the
+    epe, but keeps the HDOP and the type: (HDOP * std)^2, APPROXIMATED
+    (libnmea_navsat_driver/driver.py, GGA and GST).
+    """
+    message = nmea_fix(status)
+    message.position_covariance = [(hdop * lon_std) ** 2, 0.0, 0.0,
+                                   0.0, (hdop * lat_std) ** 2, 0.0,
+                                   0.0, 0.0, (2 * hdop * alt_std) ** 2]
+    return message
+
+
 def diagonal(values, size):
     return [values[i * (size + 1)] for i in range(size)]
 
@@ -152,7 +167,7 @@ def test_a_fix_recorded_with_the_current_epe_stays_as_it_is():
 
 
 @pytest.mark.parametrize('fix', [
-    # The receiver's own estimate (GST) or the sim's relay: no HDOP in it.
+    # A covariance of its own (the sim's relay): no epe in it.
     nmea_fix(FIX, covariance_type=DIAGONAL_KNOWN),
     nmea_fix(FIX, covariance_type=NavSatFix.COVARIANCE_TYPE_KNOWN),
     nmea_fix(FIX, covariance_type=NavSatFix.COVARIANCE_TYPE_UNKNOWN),
@@ -168,6 +183,37 @@ def test_other_fixes_stay_as_they_are(fix):
 
     assert list(message.position_covariance) == pytest.approx(recorded)
     assert bag_covariances.epe_scale(fix, DRIVER_DEFAULT_EPE) is None
+
+
+@pytest.mark.parametrize('fix', [
+    gst_fix(FIX),
+    gst_fix(SBAS, hdop=0.9, lon_std=0.6, lat_std=0.6, alt_std=0.9),
+    gst_fix(FIX, hdop=1.0, lon_std=2.1, lat_std=2.0, alt_std=4.2),
+], ids=['east_north_differ', 'vertical_not_4x', 'nearly_the_epe'])
+def test_a_fix_from_the_receivers_gst_estimate_stays_as_it_is(fix):
+    # APPROXIMATED like an epe fix, but the receiver's standard deviations
+    # are not one epe: east, north and vertical 1 : 1 : 4 (vertical: the
+    # driver's 2 * HDOP * (2 * epe)). Scaled, the receiver's estimate would
+    # be replaced by a wrong one.
+    recorded = list(fix.position_covariance)
+
+    message = bag_covariances.with_current_epe(fix, DRIVER_DEFAULT_EPE)
+
+    assert list(message.position_covariance) == pytest.approx(recorded)
+    assert bag_covariances.epe_scale(fix, DRIVER_DEFAULT_EPE) is None
+
+
+@pytest.mark.parametrize('hdop', [0.6, 1.0, 2.7])
+@pytest.mark.parametrize('status', [FIX, SBAS])
+def test_every_epe_fix_gets_the_current_epe(status, hdop):
+    epe = DRIVER_DEFAULT_EPE[status]
+
+    message = bag_covariances.with_current_epe(nmea_fix(status, hdop=hdop, epe=epe),
+                                               DRIVER_DEFAULT_EPE)
+
+    current = CURRENT_EPE[status]
+    assert diagonal(message.position_covariance, 3) == pytest.approx(
+        [(hdop * current) ** 2, (hdop * current) ** 2, (4 * hdop * current) ** 2])
 
 
 def test_the_driver_defaults_are_nmea_navsat_drivers():
@@ -293,6 +339,17 @@ def test_the_node_keeps_fixes_recorded_with_the_current_epe(ros):
 
     assert spin_until(ros[1], lambda: player.fix), 'no fix'
     assert player.fix[0].position_covariance[0] == pytest.approx(2.1 ** 2)
+
+
+def test_the_node_keeps_a_fix_from_the_receivers_gst_estimate(ros):
+    node, player = start(*ros)
+    fix = gst_fix(FIX)
+    recorded = list(fix.position_covariance)
+
+    player.bag_fix.publish(fix)
+
+    assert spin_until(ros[1], lambda: player.fix), 'no fix'
+    assert list(player.fix[0].position_covariance) == pytest.approx(recorded)
 
 
 def test_the_node_needs_the_controllers_covariances(ros):

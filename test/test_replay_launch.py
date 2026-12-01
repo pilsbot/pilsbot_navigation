@@ -289,6 +289,29 @@ def test_recorded_epe_passes_to_bag_covariances(kohlfahrt_log):
     assert launched.parameters('bag_covariances.py')['recorded_epe'] == 'current'
 
 
+def test_the_launch_names_the_epe_it_assumes_and_what_a_newer_bag_needs(kohlfahrt_log):
+    # The bag cannot tell which epe it was recorded with: the launch says
+    # what it assumes, and what a bag recorded with today's epe
+    # (pilsbot/pilsbot_gnss_receiver#2 on the robot) would get by mistake.
+    messages = '\n'.join(Launched(bag=str(kohlfahrt_log)).messages())
+
+    assert 'recorded_epe:=driver_default' in messages
+    assert '4 m, SBAS 0.1 m' in messages
+    assert 'pilsbot/pilsbot_gnss_receiver#2' in messages
+    assert 'recorded_epe:=current' in messages
+    # (2.1 / 4)^2 and (1.7 / 0.1)^2.
+    assert 'x 0.276' in messages
+    assert 'x 289' in messages
+
+
+def test_recorded_epe_current_names_the_epe_it_assumes(kohlfahrt_log):
+    messages = '\n'.join(Launched(bag=str(kohlfahrt_log), recorded_epe='current').messages())
+
+    assert 'recorded_epe:=current' in messages
+    assert '2.1 m, SBAS 1.7 m' in messages
+    assert 'recorded_epe:=driver_default' in messages
+
+
 def test_covariances_recorded_plays_odometry_and_fixes_as_they_are(kohlfahrt_log):
     launched = Launched(bag=str(kohlfahrt_log), covariances='recorded')
     remaps = launched.player_remaps()
