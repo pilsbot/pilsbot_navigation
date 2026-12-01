@@ -154,7 +154,7 @@ def test_the_recorder_stops_everything_it_started(recording):
     assert leftovers == [], tail(output)
 
 
-def test_the_new_recording_replays_within_the_tolerances(recording):
+def test_the_new_recording_replays_within_the_tolerances(recording, record_property):
     bag, _, output, _ = recording
     if not (bag / 'metadata.yaml').is_file():
         pytest.fail(f'nothing recorded:\n{tail(output)}')
@@ -163,9 +163,11 @@ def test_the_new_recording_replays_within_the_tolerances(recording):
         ['launch_test', str(REPLAY_TEST)], REPLAY_TIMEOUT,
         env={**os.environ, 'PILSBOT_REPLAY_BAG': str(bag)})
 
-    # The scenarios' results, as the replay test logs them.
-    for line in replay_output.splitlines():
-        if 'worst position' in line or 'replayed against live' in line:
-            print(line)
+    # The scenarios' results, as the replay test logs them, into this test's
+    # JUnit XML (test_results/pilsbot_navigation/test_record_and_replay.xunit.xml).
+    results = [line[line.index(']: ') + 3:] for line in replay_output.splitlines()
+               if ('worst position' in line or 'replayed against live' in line)
+               and ']: ' in line]
+    record_property('replay_results', '\n'.join(results))
     assert code == 0, tail(replay_output, 200)
     assert leftovers == []
