@@ -3,6 +3,7 @@
 # navsat_transform (and rtabmap) services and topics. Each test runs the
 # node in its own namespace, so a robot or sim on the same ROS_DOMAIN_ID is
 # not disturbed (the nodes use relative names; the launch file remaps them).
+import gc
 import math
 import os
 from pathlib import Path
@@ -42,8 +43,19 @@ def ros():
     executor = SingleThreadedExecutor(context=context)
     namespace = f'/localization_nodes_test_{os.getpid()}_{time.monotonic_ns()}'
     yield context, executor, namespace
+    # Destroy the test's nodes (their subscriptions, timers, clients,
+    # services) here, while their context is up, and collect them before
+    # the next test. Left to the garbage collector (the nodes and their
+    # callbacks form cycles), they were destroyed whenever a collection ran,
+    # e.g. inside a later test's spin_once, after their context was shut
+    # down: the likely cause of a SIGSEGV in rclpy's executor during a
+    # garbage collection in about 1 of 7 runs (second review of #13).
+    for node in executor.get_nodes():
+        executor.remove_node(node)
+        node.destroy_node()
     executor.shutdown()
     rclpy.shutdown(context=context)
+    gc.collect()
 
 
 def spin_until(executor, condition, timeout=5.0):
