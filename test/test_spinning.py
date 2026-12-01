@@ -10,6 +10,7 @@ import importlib
 import os
 from pathlib import Path
 import sys
+import threading
 import time
 
 import pytest
@@ -64,12 +65,31 @@ def test_ctrl_c_before_the_shutdown_ends_quietly(monkeypatch, node):
     assert not node.context.ok()
 
 
+def test_take_message_failing_before_the_shutdown_completes_ends_quietly(monkeypatch, node):
+    # As in the localisation test (heading_initialiser, exit code 1 before
+    # this): rclpy's signal handler shuts the contexts down from another
+    # thread, and take_message can fail while the context is still up.
+    def spin(node, *args, **kwargs):
+        threading.Timer(0.2, rclpy.try_shutdown, kwargs={'context': node.context}).start()
+        raise RuntimeError(TAKE_MESSAGE_ERROR)
+
+    monkeypatch.setattr(spinning.rclpy, 'spin', spin)
+
+    spinning.spin_until_shutdown(node)
+
+    assert not node.context.ok()
+
+
 def test_a_runtime_error_while_running_is_raised(monkeypatch, node):
+    # No shutdown follows within the grace period: a real failure.
+    monkeypatch.setattr(spinning, 'SHUTDOWN_GRACE', 0.3)
     monkeypatch.setattr(spinning.rclpy, 'spin',
                         spin_raising(RuntimeError(TAKE_MESSAGE_ERROR), shut_down_first=False))
+    start = time.monotonic()
 
     with pytest.raises(RuntimeError, match=TAKE_MESSAGE_ERROR):
         spinning.spin_until_shutdown(node)
+    assert time.monotonic() - start >= 0.3
     # Cleaned up all the same.
     assert not node.context.ok()
 
