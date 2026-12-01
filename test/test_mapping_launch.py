@@ -247,3 +247,60 @@ def test_use_sim_time_reaches_every_node(input_):
 def test_an_unknown_use_sim_time_value_fails_the_launch(value):
     with pytest.raises(RuntimeError, match='"use_sim_time"'):
         expand(use_sim_time=value)
+
+
+# --- The optimiser and GNSS priors (localization.launch.py backend:=rtabmap) ------
+
+@pytest.mark.parametrize('gps', ['false', 'true'])
+def test_the_graph_is_optimised_with_g2o(gps):
+    # GTSAM, this build's default (Optimizer/Strategy 2), flipped the graph
+    # with GNSS priors and an unknown start heading in the M3 spike (an 83 m
+    # / 41 deg jump at standstill); g2o did not (pilsbot/pilsbot_navigation#9).
+    assert rtabmap(gps=gps).parameters['Optimizer/Strategy'] == '1'
+
+
+def test_without_gps_rtabmap_ignores_priors_and_reads_no_fixes():
+    node = rtabmap()
+
+    assert node.parameters['Optimizer/PriorsIgnored'] == 'true'
+    # rtabmap always subscribes to gps/fix: left at /rtabmap/gps/fix, where
+    # nothing publishes.
+    assert 'gps/fix' not in node.remappings
+
+
+def test_gps_puts_the_fixes_into_the_graph_as_priors():
+    node = rtabmap(gps='true')
+
+    assert node.remappings['gps/fix'] == '/fix'
+    assert node.parameters['Optimizer/PriorsIgnored'] == 'false'
+
+
+@pytest.mark.parametrize('gps', ['false', 'true'])
+def test_loop_closures_are_searched_near_the_gnss_position(gps):
+    # Rtabmap/LoopGPS (rtabmap's default, explicit here): loop closure
+    # candidates only within RGBD/LocalRadius of the current GNSS position,
+    # against places that look alike far apart. Without fixes it does nothing.
+    assert rtabmap(gps=gps).parameters['Rtabmap/LoopGPS'] == 'true'
+
+
+@pytest.mark.parametrize('value', ['', 'True', 'yes'])
+def test_an_unknown_gps_value_fails_the_launch(value):
+    with pytest.raises(RuntimeError, match='"gps"'):
+        expand(gps=value)
+
+
+def test_map_is_the_default_map_frame():
+    assert rtabmap(gps='true').parameters['map_frame_id'] == 'map'
+
+
+def test_map_frame_renames_rtabmaps_map_frame():
+    # localization.launch.py backend:=rtabmap: rtabmap's GNSS frame is east-
+    # north at its own GNSS origin, rtabmap_map; map is the site's frame.
+    assert rtabmap(gps='true', map_frame='rtabmap_map').parameters['map_frame_id'] == \
+        'rtabmap_map'
+
+
+@pytest.mark.parametrize('value', ['', 'odom', 'base_footprint'])
+def test_map_frame_must_be_a_map_frame(value):
+    with pytest.raises(RuntimeError, match='map_frame'):
+        expand(map_frame=value)
