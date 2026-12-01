@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from launch_expansion import evaluate, expand as expand_launch_file, \
     merged_parameters  # noqa: E402, I100
 from pilsbot_navigation.bag_replay import BAG_PREFIX, BAG_TF, BAG_TF_STATIC, \
-    CLOCK_RATE  # noqa: E402
+    CLOCK_RATE, LOCALIZATION_TOPICS  # noqa: E402
 
 PACKAGE = Path(__file__).resolve().parents[1]
 LAUNCH_FILE = PACKAGE / 'launch' / 'replay.launch.py'
@@ -458,6 +458,75 @@ def test_the_localisation_defaults_are_the_localisation_launch_files(humble_kohl
     assert arguments['site'] == 'bremen_marktplatz'
     assert arguments['datum'] == 'site'
     assert arguments['start_heading'] == ''
+
+
+# The topics this package's localisation nodes publish, by their names in
+# the node (localization.launch.py remaps them; a played copy would be a
+# second publisher).
+LOCALIZATION_OUTPUTS = {
+    'ekf_node': ['odometry/filtered'],
+    'navsat_transform_node': ['gps/filtered', 'odometry/gps'],
+    'gnss_odometry_guard.py': ['odometry/gps'],
+    'heading_initialiser.py': ['set_pose'],
+    'rtabmap_map_offset.py': ['odometry/filtered'],
+}
+
+
+def published_topics(context, nodes):
+    """Return the root-namespace topics the localisation's nodes publish."""
+    topics = set()
+    for node in nodes:
+        remappings = {evaluate(context, source): evaluate(context, target)
+                      for source, target in node._Node__remappings or []}
+        for name in LOCALIZATION_OUTPUTS.get(node.node_executable, []):
+            target = remappings.get(name, name)
+            topics.add(target if target.startswith('/') else f'/{target}')
+    return topics
+
+
+def test_the_replay_runs_the_ekf_localisation_with_map_to_odom(humble_kohlfahrt_log):
+    # localization.launch.py, included without a GroupAction, sees the
+    # replay's launch configurations: its checks and defaults must still
+    # give the EKF that publishes map -> odom, and no rtabmap.
+    launched = Launched(bag=str(humble_kohlfahrt_log))
+    executables = launched.executables()
+
+    for executable in ['ekf_node', 'navsat_transform_node', 'gnss_odometry_guard.py',
+                       'heading_initialiser.py']:
+        assert executable in executables
+    assert 'rtabmap_map_offset.py' not in executables
+    assert not [node for node in launched.of_type(Node)
+                if node.node_package.startswith('rtabmap')]
+    parameters = launched.parameters('ekf_node')
+    assert parameters['publish_tf'] is True
+    assert parameters['use_sim_time'] is True
+    assert launched.parameters('navsat_transform_node')['use_sim_time'] is True
+
+
+def test_nothing_the_replayed_localisation_publishes_is_played(tmp_path):
+    # A bag recorded with -a holds every topic of the live localisation.
+    recorded = {topic: 'nav_msgs/msg/Odometry' for topic in LOCALIZATION_TOPICS}
+    path = write_bag(tmp_path / 'all', {**recorded, **HUMBLE_KOHLFAHRT_LOG})
+    launched = Launched(bag=str(path))
+    published = published_topics(launched.context, launched.of_type(Node))
+
+    assert {'/odometry/global', '/gps/filtered', '/odometry/gps',
+            '/navsat_transform/odometry/gps', '/set_pose'} <= published
+    assert published <= set(LOCALIZATION_TOPICS)
+    assert not published & set(launched.played_topics())
+
+
+@pytest.mark.parametrize('backend', ['ekf', 'rtabmap'])
+def test_bag_replay_knows_what_either_backend_publishes(backend):
+    # A bag recorded while backend:=rtabmap ran holds its robot in map
+    # (/odometry/filtered): the replay's EKF must not get a copy of it.
+    context, actions = expand_launch_file(PACKAGE / 'launch' / 'localization.launch.py',
+                                          backend=backend)
+    nodes = [action for action in actions if isinstance(action, Node)]
+    published = published_topics(context, nodes)
+
+    assert published
+    assert published <= set(LOCALIZATION_TOPICS)
 
 
 # --- Foxglove -----------------------------------------------------------------------------

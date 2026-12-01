@@ -484,7 +484,9 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   `commands` group never under its names).
   `test/test_replay_launch.py`: what `replay.launch.py` starts for bags
   written in the test (with and without the IMU, the commands or
-  `/joint_states`, missing `/fix`, ...; covariances, warnings, ports).
+  `/joint_states`, missing `/fix`, ...; covariances, warnings, ports), the
+  `ekf` localisation it includes, and that the player plays nothing either
+  backend publishes.
   `test/test_bag_tf_filter_node.py`: `bag_tf_filter` as a node in the test
   process. `test/test_bag_covariances.py`: the replay's covariances (the
   controller's today, the epe of `nmea_navsat_driver`'s defaults and of
