@@ -19,7 +19,9 @@ backend:=rtabmap (default): mapping.launch.py with /fix as priors in
 rtabmap's graph (gps:=true; g2o), its map frame renamed rtabmap_map.
 rtabmap publishes rtabmap_map -> odom; rtabmap_map_offset publishes
 map -> rtabmap_map, fromLL of rtabmap's GNSS origin, once rtabmap's fixes
-span 5 m, and the robot's pose in map as /odometry/filtered, from which
+span 5 m (then it warns while rtabmap's last 10 m of track are off the
+fixes by more than 30 deg or 10 m), and the robot's pose in map as
+/odometry/filtered, from which
 navsat_transform_node computes its transform (fromLL, toLL) and
 /gps/filtered. rtabmap finds the heading from its GNSS priors: no heading
 initialiser, and no start_heading. rtabmap starts a new database in every
@@ -27,18 +29,31 @@ run (delete_db_on_start:=true; it takes a new GNSS origin in every run, and
 a continued database's priors are relative to the old one), by default
 ~/.ros/rtabmap_localization.db, not mapping.launch.py's map.
 mapping.launch.py's arguments input, sync and database_path pass through;
-gps and map_frame are this file's.
+gps and map_frame are this file's (backend:=rtabmap refuses them).
 
 site: a site file in config/sites/ by name (default bremen_marktplatz), or
 a path to one; its latitude and longitude are the site origin (navsat's
 datum). datum:=first_fix takes the site origin from the first GNSS fix
 instead (first_fix_datum).
 
-Names: the nodes read the sensors at the root (/fix, /odom, /imu/data);
-everything else they offer and use is relative, so under PushRosNamespace
-the whole localisation moves into the namespace. tf stays /tf: beside
-another localisation, backend:=ekf publish_tf:=false runs the EKF without
-map -> odom (the localisation test's reference EKF beside rtabmap).
+Names: the nodes read the sensors at the root (/fix, /odom, /imu/data).
+Under backend:=ekf everything else they offer and use is relative, so under
+PushRosNamespace the whole EKF localisation moves into the namespace. tf
+stays /tf: beside another localisation, backend:=ekf publish_tf:=false runs
+the EKF without map -> odom (the localisation test's reference EKF beside
+rtabmap). backend:=rtabmap does not move: mapping.launch.py's rtabmap
+nodes are under the relative namespace rtabmap but use the absolute
+/rtabmap/rgbd_image and /map, and rtabmap_map_offset calls the absolute
+/rtabmap/rtabmap/get_map_data, so pushed into a namespace they would not
+connect. Run it in the root namespace.
+
+Including this file: Humble's IncludeLaunchDescription does not scope
+launch configurations, so an including file's own arguments of the same
+names (publish_tf, delete_db_on_start, database_path, site, datum,
+start_heading, gps, map_frame, ...) reach this file as if given, and the
+gps:=true map_frame:=rtabmap_map this file sets reach the including file
+after it. Include it in a GroupAction (scoped by default), with its
+arguments given in the include, as the localisation test does.
 """
 
 import math
@@ -87,6 +102,15 @@ MAPPING_ARGUMENTS = {'gps': 'true', 'map_frame': RTABMAP_MAP}
 # map: rtabmap's heading from its GNSS priors was 16 deg off after 2 m, 8
 # deg after 4 m in the M3 spike's 90 deg run (pilsbot/pilsbot_navigation#9).
 MIN_TRACK = 5.0
+# Then it warns while rtabmap's last up to 10 m (at least MIN_TRACK) of
+# track are turned more than 30 deg against the fixes or lie more than 10 m
+# from them on average (deg, m). With a sparse graph rtabmap's heading
+# stayed about 105 deg off after MIN_TRACK (pilsbot/pilsbot_navigation#13,
+# second review). The sim's GNSS errors alone stay within 21 deg and 8.2 m
+# over 10 m (rtabmap_map_offset.py, test_track_agreement.py).
+AGREEMENT_TRACK = 10.0
+MAX_HEADING_DIFFERENCE = 30.0
+MAX_DISTANCE = 10.0
 
 
 def generate_launch_description():
@@ -252,23 +276,30 @@ def rtabmap_map_offset_node(use_sim_time):
         name='rtabmap_map_offset', output='screen',
         parameters=[{'use_sim_time': use_sim_time, 'map_frame': 'map',
                      'rtabmap_frame': RTABMAP_MAP, 'base_frame': 'base_footprint',
-                     'min_track': MIN_TRACK}],
-        remappings=[('get_map_data', GET_MAP_DATA),
+                     'odom_frame': 'odom', 'min_track': MIN_TRACK,
+                     'agreement_track': AGREEMENT_TRACK,
+                     'max_heading_difference': MAX_HEADING_DIFFERENCE,
+                     'max_distance': MAX_DISTANCE}],
+        remappings=[('get_map_data', GET_MAP_DATA), ('fix', FIX),
                     ('odometry/filtered', ROBOT_IN_MAP['rtabmap'])])
 
 
 def check_arguments(context, backend, heading):
     """Stop the launch on arguments that would be ignored or that break rtabmap's map."""
-    # Given on the command line (or by an including launch file): the
-    # include below would overwrite them.
+    if backend != 'rtabmap':
+        # No mapping.launch.py: gps and map_frame mean nothing here.
+        return
+    # Given on the command line, or set by an including launch file (Humble
+    # does not scope an include's launch configurations: include this file
+    # in a GroupAction, see the module docstring): the include below would
+    # overwrite them.
     given = sorted(set(MAPPING_ARGUMENTS) & set(context.launch_configurations))
     if given:
         raise RuntimeError(
             f'{", ".join(given)}: localization.launch.py sets '
             f'{" ".join(f"{name}:={value}" for name, value in MAPPING_ARGUMENTS.items())} '
-            f'for mapping.launch.py; leave {" and ".join(given)} out.')
-    if backend != 'rtabmap':
-        return
+            f'for mapping.launch.py; leave {" and ".join(given)} out (from another launch '
+            f'file, include this one in a GroupAction).')
     if heading is not None:
         raise RuntimeError(
             'start_heading is for backend:=ekf: rtabmap takes the heading from its GNSS priors '

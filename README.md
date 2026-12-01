@@ -172,7 +172,15 @@ cameras (as `mapping.launch.py`), `backend:=ekf` `/imu/data` (in
 
 `mapping.launch.py`'s `gps` and `map_frame` appear in `--show-args` too,
 but this launch file sets them (`gps:=true map_frame:=rtabmap_map`):
-giving either stops the launch.
+under `backend:=rtabmap` giving either stops the launch.
+
+**Including it from another launch file:** Humble's
+`IncludeLaunchDescription` does not scope launch configurations. An
+including file's own arguments of the same names (`publish_tf`,
+`delete_db_on_start`, `site`, `gps`, `map_frame`, ...) reach this file as
+if given, and the `gps` and `map_frame` it sets reach the including file
+after it. Include it in a `GroupAction` (scoped by default) with its
+arguments given in the include, as the localisation test does.
 
 - **`backend:=rtabmap`:** `mapping.launch.py gps:=true
   map_frame:=rtabmap_map` (see above): rtabmap maps the cameras' images on
@@ -192,6 +200,17 @@ giving either stops the launch.
   GNSS does not fix rtabmap's heading: 16° off after 2 m, 8° after 4 m in
   the spike), checks it every 10 s and moves it when the origin moves (a
   new session, another datum). Until then `map` has no link to `odom`.
+- Spanning 5 m does not make rtabmap's heading right when its graph is
+  sparse (rtabmap starved of images, #7): `rtabmap_map` was once placed
+  after 18.3 m with rtabmap's heading about 105° off, and in other runs
+  rtabmap's track stayed 80–90° off until 15–25 m. Once the offset is
+  placed, the node compares **rtabmap's track with the fixes**: over the
+  last 10 m of odometry (at least 5 m), put into `rtabmap_map` with
+  rtabmap's current correction. It **warns** while the track is turned
+  more than **30°** against the fixes' track or lies more than **10 m**
+  from them on average; the offset stays. The sim's GNSS errors alone stay
+  within 21° and 8.2 m over 10 m (2000 runs). Holding the placement back
+  until the track agrees is left for #7.
 - The same node publishes the robot's pose in `map` (from tf, nominal
   covariances) as **`/odometry/filtered`** for `navsat_transform`: it
   computes its transform, and so answers `fromLL` and `toLL`, only after
@@ -228,12 +247,15 @@ giving either stops the launch.
   the default and the origin of every simulation world. `map`'s x axis is
   always east: a site has no yaw.
 - **Names:** the nodes read the sensors at the root (`/fix`, `/odom`,
-  `/imu/data`); everything else they offer and use is relative, so under
-  `PushRosNamespace` the whole localisation moves into the namespace (the
-  names above are those in the root namespace). tf stays `/tf`: beside
-  another localisation, `backend:=ekf publish_tf:=false` runs the EKF
-  without `map` -> `odom` (the localisation test runs one so beside
-  `rtabmap`, under `/ekf_reference`).
+  `/imu/data`). Under `backend:=ekf` everything else they offer and use is
+  relative, so under `PushRosNamespace` the whole EKF localisation moves
+  into the namespace (the names above are those in the root namespace).
+  tf stays `/tf`: beside another localisation, `backend:=ekf
+  publish_tf:=false` runs the EKF without `map` -> `odom` (the localisation
+  test runs one so beside `rtabmap`, under `/ekf_reference`).
+  `backend:=rtabmap` runs in the root namespace only: rtabmap's nodes use
+  the absolute `/rtabmap/rgbd_image` and `/map`, and `rtabmap_map_offset`
+  calls `/rtabmap/rtabmap/get_map_data`.
 - **`datum:=first_fix`:** `first_fix_datum` hands `navsat_transform` the
   first fix with a position as the site origin (through `/datum`, yaw 0).
   `map` then differs from run to run by the GNSS error of that fix, metres.
@@ -315,7 +337,9 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   `test/test_mapping_launch.py`, `test/test_localization_launch.py`: what
   the launch files start for each argument (no ROS graph, fast).
 - `test/test_track_heading.py`: the heading initialiser's fit and odometry
-  track (no ROS). `test/test_rtabmap_origin.py`: rtabmap's GNSS origin
+  track (no ROS). `test/test_track_agreement.py`: rtabmap's track against
+  the fixes, and the sim's GNSS errors against `rtabmap_map_offset`'s
+  limits (no ROS). `test/test_rtabmap_origin.py`: rtabmap's GNSS origin
   from the priors in its graph (no ROS graph; `test/rtabmap_graph.py` builds
   the graphs, `test/wgs84.py` is the tests' own WGS84 conversion).
   `test/test_localization_nodes.py`: the heading initialiser,

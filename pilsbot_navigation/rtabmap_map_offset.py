@@ -17,6 +17,22 @@ publishes rtabmap_map -> odom, the controller odom -> base_footprint.
   min_track metres of odometry: before that rtabmap's heading is not fixed
   by the GNSS (the spike: 16 deg off after 2 m, 8 deg after 4 m). While the
   robot stands, node 1 alone already has a fix.
+- Spanning min_track does not make rtabmap's heading right when its graph
+  is sparse: rtabmap_map was placed after 18.3 m with rtabmap's heading
+  about 105 deg off, and in other runs rtabmap's track stayed 80 to 90 deg
+  off until 15 to 25 m (pilsbot/pilsbot_navigation#13, second review).
+  Once the offset is published, the node therefore compares rtabmap's
+  track with the fixes (track_agreement.py has how): over the last
+  agreement_track metres of odometry (at least min_track), under rtabmap's
+  current correction (rtabmap_map -> odom). It warns while the track is
+  turned more than max_heading_difference degrees against the fixes' track
+  or lies more than max_distance metres from them on average
+  (`disagreement`). The GNSS errors alone (the sim relay's M8 model, 2000
+  runs in test_track_agreement.py) turned the track by at most 21 deg over
+  10 m and kept it within 8.2 m. The offset stays: it is rtabmap's
+  correction that is off, not its origin. The placement log line gives
+  the comparison at the time. Holding the placement back until the track
+  agrees is left for pilsbot/pilsbot_navigation#7 (see there).
 - It is checked again every recheck_period seconds and moved when the
   origin moves (a new session, a reset map, a new datum).
 
@@ -32,7 +48,7 @@ one message per new transform: navsat_transform's /gps/filtered. tf has no
 covariance: the message carries nominal ones (position_variance, the
 GNSS's; yaw_variance).
 
-Topics and services (relative; the launch file remaps them):
+Topics and services (relative; the launch file remaps them): fix in,
 odometry/filtered out; get_map_data (rtabmap_msgs/GetMap), fromLL and toLL
 called.
 """
@@ -47,14 +63,27 @@ from rclpy.node import Node
 from rclpy.time import Time
 from robot_localization.srv import FromLL, ToLL
 from rtabmap_msgs.srv import GetMap
+from sensor_msgs.msg import NavSatFix, NavSatStatus
 import tf2_ros
 from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
 
 from pilsbot_navigation.rtabmap_origin import gnss_origin
 from pilsbot_navigation.spinning import spin_until_shutdown
+from pilsbot_navigation.track_agreement import disagrees, TrackAgreement
 
 # The offset is published again when the origin's fromLL moved by more.
 OFFSET_TOLERANCE = 0.01  # m
+# s: a fix whose odometry tf does not have yet is tried again for this long.
+FIX_WAIT = 2.0
+
+
+def has_position(fix):
+    return fix.status.status >= NavSatStatus.STATUS_FIX and \
+        all(math.isfinite(value) for value in (fix.latitude, fix.longitude, fix.altitude))
+
+
+def yaw_of(q):
+    return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
 
 
 def navsat_answered(point):
@@ -70,7 +99,13 @@ class RtabmapMapOffset(Node):
         self.map_frame = self.declare_parameter('map_frame', 'map').value
         self.rtabmap_frame = self.declare_parameter('rtabmap_frame', 'rtabmap_map').value
         self.base_frame = self.declare_parameter('base_frame', 'base_footprint').value
+        self.odom_frame = self.declare_parameter('odom_frame', 'odom').value
         self.min_track = self.declare_parameter('min_track', 5.0).value  # m
+        # rtabmap's track against the fixes, reported (above): m of odometry, deg, m.
+        self.agreement_track = self.declare_parameter('agreement_track', 10.0).value
+        self.max_heading_difference = math.radians(
+            self.declare_parameter('max_heading_difference', 30.0).value)
+        self.max_distance = self.declare_parameter('max_distance', 10.0).value
         self.check_period = self.declare_parameter('check_period', 1.0).value  # s
         self.recheck_period = self.declare_parameter('recheck_period', 10.0).value  # s
         self.rate = self.declare_parameter('rate', 30.0).value  # Hz, odometry/filtered
@@ -89,6 +124,9 @@ class RtabmapMapOffset(Node):
         self.origin = None  # the GnssOrigin it was computed from
         self.last_check = None
         self.last_stamp = None
+        self.track = TrackAgreement(track=max(self.agreement_track, self.min_track))
+        self.fixes = []  # waiting for the odometry at their stamps
+        self.disagreement = None  # the Agreement beyond the limits, while rtabmap is
 
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
@@ -97,11 +135,14 @@ class RtabmapMapOffset(Node):
         self.map_data = self.create_client(GetMap, 'get_map_data')
         self.from_ll = self.create_client(FromLL, 'fromLL')
         self.to_ll = self.create_client(ToLL, 'toLL')
+        self.create_subscription(NavSatFix, 'fix', self.on_fix, 10)
         self.create_timer(self.check_period, self.check)
         self.create_timer(1.0 / self.rate, self.publish_odometry)
         self.get_logger().info(
             f'placing {self.rtabmap_frame} in {self.map_frame} at rtabmap\'s GNSS origin once '
-            f'its fixes span {self.min_track:g} m')
+            f'its fixes span {self.min_track:g} m; then warning while its track is off them '
+            f'(beyond {math.degrees(self.max_heading_difference):g} deg or '
+            f'{self.max_distance:g} m)')
 
     def seconds(self):
         return self.get_clock().now().nanoseconds * 1e-9
@@ -129,6 +170,9 @@ class RtabmapMapOffset(Node):
     # --- navsat_transform's transform -----------------------------------------------
 
     def check(self):
+        self.pair_fixes()
+        if self.offset is not None:
+            self.report_agreement()
         if self.pending is not None:
             if time.monotonic() - self.pending[1] < self.call_timeout:
                 return
@@ -215,7 +259,67 @@ class RtabmapMapOffset(Node):
             f'({x:.2f}, {y:.2f}), rtabmap\'s GNSS origin {origin.latitude:.7f}, '
             f'{origin.longitude:.7f} (session {origin.map_id}, from node {origin.node_id}\'s '
             f'prior at ({origin.prior[0]:.2f}, {origin.prior[1]:.2f}); {origin.priors} priors '
-            f'over {origin.extent:.1f} m)')
+            f'over {origin.extent:.1f} m); rtabmap\'s track '
+            f'{self.describe(self.agreement(origin))}')
+
+    # --- rtabmap's track against the fixes -------------------------------------------
+
+    def on_fix(self, fix):
+        if has_position(fix):
+            self.fixes.append(fix)
+
+    def pair_fixes(self):
+        """Pair each fix with the odometry at its stamp, once tf has it."""
+        now = self.seconds()
+        waiting = []
+        for fix in self.fixes:
+            stamp = Time.from_msg(fix.header.stamp)
+            try:
+                transform = self.tf_buffer.lookup_transform(self.odom_frame, self.base_frame,
+                                                            stamp)
+            except tf2_ros.TransformException:
+                if now - stamp.nanoseconds * 1e-9 < FIX_WAIT:
+                    waiting.append(fix)
+                continue
+            translation = transform.transform.translation
+            self.track.add((fix.latitude, fix.longitude, fix.altitude),
+                           (translation.x, translation.y))
+        self.fixes = waiting
+
+    def agreement(self, origin):
+        """Return how rtabmap's track lies on the fixes now (an Agreement), or None."""
+        try:
+            transform = self.tf_buffer.lookup_transform(self.rtabmap_frame, self.odom_frame,
+                                                        Time())
+        except tf2_ros.TransformException:
+            return None
+        t = transform.transform
+        return self.track.agreement((origin.latitude, origin.longitude),
+                                    (t.translation.x, t.translation.y, yaw_of(t.rotation)),
+                                    self.min_track)
+
+    def describe(self, agreement):
+        if agreement is None:
+            return (f'its track spans {self.track.span():.1f} m of {self.min_track:g} m (or no '
+                    f'{self.rtabmap_frame} -> {self.odom_frame})')
+        return (f'turned {math.degrees(agreement.heading):+.1f} deg against the fixes, '
+                f'{agreement.distance:.1f} m from them on average, over {agreement.span:.1f} m '
+                f'({agreement.pairs} fixes)')
+
+    def report_agreement(self):
+        agreement = self.agreement(self.origin)
+        if agreement is None:
+            return
+        if disagrees(agreement, self.max_heading_difference, self.max_distance):
+            self.disagreement = agreement
+            self.get_logger().warn(
+                f'rtabmap\'s track is off the GNSS fixes: {self.describe(agreement)} (limits '
+                f'{math.degrees(self.max_heading_difference):g} deg, {self.max_distance:g} m)',
+                throttle_duration_sec=10.0)
+        elif self.disagreement is not None:
+            self.disagreement = None
+            self.get_logger().info(f'rtabmap\'s track is on the fixes again: '
+                                   f'{self.describe(agreement)}')
 
     def publish_offset(self, x, y):
         transform = TransformStamped()
