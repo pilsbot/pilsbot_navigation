@@ -31,15 +31,22 @@ def enu_axes(latitude, longitude):
 
 def enu_to_lat_lon(origin, east, north, up=0.0):
     """(latitude, longitude) of the point (east, north, up) from origin (latitude, longitude)."""
-    x, y, z = ecef(*origin) + enu_axes(*origin).T @ np.array([east, north, up])
+    latitude, longitude, _ = geodetic(
+        *(ecef(*origin) + enu_axes(*origin).T @ np.array([east, north, up])))
+    return latitude, longitude
+
+
+def geodetic(x, y, z):
+    """(latitude, longitude, height) of an ECEF point."""
     longitude = math.atan2(y, x)
     p = math.hypot(x, y)
     latitude = math.atan2(z, p * (1 - E2))
+    height = 0.0
     for _ in range(10):
         n = A / math.sqrt(1 - E2 * math.sin(latitude) ** 2)
         height = p / math.cos(latitude) - n
         latitude = math.atan2(z, p * (1 - E2 * n / (n + height)))
-    return math.degrees(latitude), math.degrees(longitude)
+    return math.degrees(latitude), math.degrees(longitude), height
 
 
 def lat_lon_to_enu(origin, latitude, longitude):

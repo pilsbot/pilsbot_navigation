@@ -7,15 +7,17 @@ from pathlib import Path
 import sys
 
 from geometry_msgs.msg import Pose
+import numpy as np
 import pytest
 from rtabmap_msgs.msg import Link, MapData, Node
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pilsbot_navigation.rtabmap_origin import gnss_origin, origin_of  # noqa: E402, I100
-from wgs84 import enu_to_lat_lon, lat_lon_to_enu  # noqa: E402
+from wgs84 import ecef, enu_axes, enu_to_lat_lon, geodetic, lat_lon_to_enu  # noqa: E402
 
 MARKTPLATZ = (53.0758, 8.8072)
+EARTH_RADIUS = 6371000.0
 # rtabmap's link types (rtabmap/core/Link.h).
 NEIGHBOR, POSE_PRIOR, GRAVITY = 0, 7, 9
 
@@ -36,24 +38,28 @@ def test_a_prior_at_0_0_is_the_origin_itself():
                                          (1500.0, -2000.0)])
 def test_the_origin_is_found_from_any_prior(east, north):
     origin = (53.07548, 8.80689)
-    fix = enu_to_lat_lon(origin, east, north)
+    # The fix on the ground (height 0, like the origin), below the tangent plane.
+    fix = enu_to_lat_lon(origin, east, north, up=-(east ** 2 + north ** 2) / (2 * EARTH_RADIUS))
 
     found = origin_of(*fix, 0.0, east, north)
 
     assert metres_between(found, origin) < 1e-4
 
 
-def test_the_fixes_altitude_does_not_move_the_origin():
-    # rtabmap's prior holds east and north from the origin (and the fix's
-    # altitude, not its height above the origin): the origin's altitude is
-    # unknown and taken as the fix's. Tens of metres of height move east
-    # and north by far less than a millimetre within a few hundred metres.
+def test_the_origin_is_found_at_the_fixes_altitude():
+    # rtabmap's prior holds east and north from the origin and the fix's
+    # altitude, not its height above the origin: the origin's altitude is
+    # unknown and taken as the fix's. A fix at 46 m, 175 m from an origin
+    # at 40 m: off by 6 m x 175 m / 6371 km = 0.16 mm.
     origin = (53.07548, 8.80689)
-    fix = enu_to_lat_lon(origin, 150.0, -90.0, up=-0.0024)  # on the tangent plane's ground
+    fix_ecef = ecef(*origin, 40.0) + enu_axes(*origin).T @ np.array(
+        [150.0, -90.0, 6.0 - (150.0 ** 2 + 90.0 ** 2) / (2 * EARTH_RADIUS)])
+    latitude, longitude, altitude = geodetic(*fix_ecef)
+    assert altitude == pytest.approx(46.0, abs=0.01)
 
-    found = origin_of(*fix, 46.0, 150.0, -90.0)
+    found = origin_of(latitude, longitude, altitude, 150.0, -90.0)
 
-    assert metres_between(found, origin) < 1e-3
+    assert metres_between(found, origin) < 3e-4
 
 
 # --- gnss_origin: which prior, of which session ----------------------------------
@@ -116,6 +122,10 @@ class Graph:
             self.prior(first_id + i, origin, fix)
 
 
+def fix_of(node):
+    return node.data.gps.latitude, node.data.gps.longitude
+
+
 def test_no_graph_no_origin():
     assert gnss_origin(MapData()) is None
 
@@ -136,11 +146,11 @@ def test_node_1s_fix_is_the_origin_of_a_new_database():
 
     found = gnss_origin(graph.data)
 
-    assert (found.latitude, found.longitude) == origin
+    assert (found.latitude, found.longitude) == fix_of(graph.data.nodes[0])
     assert found.node_id == 1
     assert found.map_id == 0
     assert found.priors == 12
-    assert found.prior == (0.0, 0.0)
+    assert found.prior == pytest.approx((0.0, 0.0), abs=1e-6)
     assert found.extent == pytest.approx(11.0)
 
 
@@ -172,7 +182,8 @@ def test_the_newest_session_decides():
 
     found = gnss_origin(graph.data)
 
-    assert (found.latitude, found.longitude) == second
+    assert (found.latitude, found.longitude) == fix_of(graph.data.nodes[10])
+    assert metres_between((found.latitude, found.longitude), second) < 1e-4
     assert (found.node_id, found.map_id, found.priors) == (11, 1, 10)
 
 
