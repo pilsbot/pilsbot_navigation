@@ -16,9 +16,10 @@ from pilsbot_navigation.bag_replay import Bag, BAG_PREFIX, BAG_TF, BAG_TF_STATIC
 
 FIXTURE = Path(__file__).resolve().parent / 'data' / 'replay_citysim_block'
 
-# A bag recorded with `log_kohl.launch.py groups:=all` while the
-# localisation ran (the topics of recording.yaml, without the camera).
-KOHLFAHRT_LOG_TOPICS = {
+# A Kohlfahrt log from the Humble robot: recorded with `log_kohl.launch.py
+# groups:=all` while the localisation ran (the topics of recording.yaml,
+# without the camera).
+HUMBLE_KOHLFAHRT_LOG_TOPICS = {
     '/tf': 'tf2_msgs/msg/TFMessage',
     '/tf_static': 'tf2_msgs/msg/TFMessage',
     '/robot_description': 'std_msgs/msg/String',
@@ -65,7 +66,7 @@ URDF = """<?xml version="1.0"?>
 
 
 def bag(topics=None):
-    topics = KOHLFAHRT_LOG_TOPICS if topics is None else topics
+    topics = HUMBLE_KOHLFAHRT_LOG_TOPICS if topics is None else topics
     return Bag(uri='/bags/kohl', storage_id='', topics=dict(topics))
 
 
@@ -90,13 +91,15 @@ def test_the_localisation_topics_are_not_played():
 def test_every_topic_the_localisation_publishes_is_not_played(topic):
     # Bags recorded with `ros2 bag record -a` hold them too.
     assert topic in LOCALIZATION_TOPICS
-    assert topic not in bag_replay.played_topics(bag({**KOHLFAHRT_LOG_TOPICS, topic: 'x/msg/Y'}))
+    assert topic not in bag_replay.played_topics(
+        bag({**HUMBLE_KOHLFAHRT_LOG_TOPICS, topic: 'x/msg/Y'}))
 
 
 @pytest.mark.parametrize('topic', ['/robot_description', '/clock', '/parameter_events'])
 def test_what_the_replay_publishes_itself_is_not_played(topic):
     # robot_state_publisher publishes the current URDF, the player /clock.
-    assert topic not in bag_replay.played_topics(bag({**KOHLFAHRT_LOG_TOPICS, topic: 'x/msg/Y'}))
+    assert topic not in bag_replay.played_topics(
+        bag({**HUMBLE_KOHLFAHRT_LOG_TOPICS, topic: 'x/msg/Y'}))
 
 
 @pytest.mark.parametrize('topic', [
@@ -113,7 +116,8 @@ def test_commands_to_the_robot_are_not_played(topic):
     # The desktop and the robot share the default ROS_DOMAIN_ID on the same
     # LAN: a played command would drive the robot or switch its lights.
     assert bag_replay.is_command(topic)
-    assert topic not in bag_replay.played_topics(bag({**KOHLFAHRT_LOG_TOPICS, topic: 'x/msg/Y'}))
+    assert topic not in bag_replay.played_topics(
+        bag({**HUMBLE_KOHLFAHRT_LOG_TOPICS, topic: 'x/msg/Y'}))
 
 
 @pytest.mark.parametrize('topic', ['/odom', '/fix', '/imu/data', '/joint_states',
@@ -125,7 +129,7 @@ def test_what_only_looks_like_a_command_is_not_one(topic):
 
 def test_commands_true_plays_the_commands_under_the_bag_prefix():
     # To look at them in Foxglove, out of reach of the robot's nodes.
-    topics = {**KOHLFAHRT_LOG_TOPICS, '/joy': 'sensor_msgs/msg/Joy',
+    topics = {**HUMBLE_KOHLFAHRT_LOG_TOPICS, '/joy': 'sensor_msgs/msg/Joy',
               '/pilsbot_velocity_controller/cmd_vel': 'ackermann_msgs/msg/AckermannDriveStamped'}
 
     played = bag_replay.played_topics(bag(topics), commands=True)
@@ -139,7 +143,7 @@ def test_commands_true_plays_the_commands_under_the_bag_prefix():
 
 
 def test_skipped_commands_are_named():
-    topics = {**KOHLFAHRT_LOG_TOPICS, '/joy': 'sensor_msgs/msg/Joy'}
+    topics = {**HUMBLE_KOHLFAHRT_LOG_TOPICS, '/joy': 'sensor_msgs/msg/Joy'}
 
     assert '/joy' in bag_replay.skipped_topics(bag(topics))
     assert '/joy' not in bag_replay.skipped_topics(bag(topics), commands=True)
@@ -152,8 +156,8 @@ def test_everything_else_in_the_bag_is_played():
         '/fix', '/imu/data'])
 
 
-def test_a_legacy_log_without_imu_and_localisation_plays_what_it_has():
-    topics = {name: kind for name, kind in KOHLFAHRT_LOG_TOPICS.items()
+def test_a_converted_legacy_log_without_imu_and_localisation_plays_what_it_has():
+    topics = {name: kind for name, kind in HUMBLE_KOHLFAHRT_LOG_TOPICS.items()
               if name not in ('/imu/data', '/gps/filtered', '/odometry/global')}
 
     assert bag_replay.played_topics(bag(topics)) == sorted([
@@ -183,14 +187,15 @@ def test_skipped_topics_name_what_the_bag_has_and_is_not_played():
 def test_the_localisation_needs_the_tf_tree_odometry_and_gnss(required):
     # /tf: odom -> base_footprint; /odom: the EKF's motion; /fix: map.
     assert bag_replay.missing_topics(bag()) == []
-    topics = {name: kind for name, kind in KOHLFAHRT_LOG_TOPICS.items() if name != required}
+    topics = {name: kind for name, kind in HUMBLE_KOHLFAHRT_LOG_TOPICS.items() if name != required}
 
     assert bag_replay.missing_topics(bag(topics)) == [required]
 
 
 def test_tf_static_is_not_required():
     # The current URDF gives the robot's static frames.
-    topics = {name: kind for name, kind in KOHLFAHRT_LOG_TOPICS.items() if name != '/tf_static'}
+    topics = {name: kind for name, kind in HUMBLE_KOHLFAHRT_LOG_TOPICS.items()
+              if name != '/tf_static'}
 
     assert bag_replay.missing_topics(bag(topics)) == []
 
@@ -290,7 +295,8 @@ def test_the_rate_and_start_offset_pass_through():
 
 
 def test_a_single_file_bag_names_its_storage():
-    cmd = command(bag=Bag(uri='/bags/kohl_0.mcap', storage_id='mcap', topics=KOHLFAHRT_LOG_TOPICS))
+    cmd = command(bag=Bag(uri='/bags/kohl_0.mcap', storage_id='mcap',
+                          topics=HUMBLE_KOHLFAHRT_LOG_TOPICS))
 
     assert cmd[3] == '/bags/kohl_0.mcap'
     assert option(cmd, '--storage') == ['mcap']
@@ -485,8 +491,8 @@ def test_the_recorded_commands_group_is_never_played_under_its_names():
     assert group
     for topic in group:
         assert bag_replay.is_command(topic), topic
-    assert set(bag_replay.played_topics(bag({**KOHLFAHRT_LOG_TOPICS, **recorded}))) & set(group) \
-        == set()
+    played = bag_replay.played_topics(bag({**HUMBLE_KOHLFAHRT_LOG_TOPICS, **recorded}))
+    assert set(played) & set(group) == set()
     remaps = bag_replay.player_remaps(group, commands=True)
     for topic in group:
         assert remaps[topic] == f'{BAG_PREFIX}{topic}', topic

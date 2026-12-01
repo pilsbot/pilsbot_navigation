@@ -66,8 +66,8 @@ if(BUILD_TESTING)
     TIMEOUT 1800
     LABELS "launch_test;gazebo")
   # The replay test: replay.launch.py on the bag in test/data (recorded in
-  # the sim), as a Kohlfahrt log, as a legacy log and without
-  # /joint_states. No Gazebo; the bag plays 83 s per scenario. It skips
+  # the sim), as a Kohlfahrt log from the Humble robot, as a converted
+  # legacy log and without /joint_states. No Gazebo; the bag plays 83 s per scenario. It skips
   # itself where robot_localization, robot_state_publisher or
   # pilsbot_description is missing.
   add_launch_test(test/test_replay.launch.py

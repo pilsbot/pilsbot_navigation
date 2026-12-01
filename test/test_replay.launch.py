@@ -11,16 +11,18 @@
 # ground truth (/ground_truth/pilsbot, Gazebo's pose of the robot stamped
 # with the sim clock on arrival). The route: spawned heading west (the
 # filter starts at heading 0: its saddle point), 10 s standing, 27 m west, a
-# 90 deg left turn (steering set at standstill:
-# pilsbot/pilsbot_simulation#22), 10 m south; about 50 m of odometry.
+# 90 deg left turn (the steering set at standstill, as the fixture was
+# recorded; turning routes are pilsbot/pilsbot_navigation#12's), 10 m south;
+# about 50 m of odometry.
 #
 # Each scenario replays a copy of it written in the test. In every copy the
 # bag's own map -> odom carries a mark (z = MAP_TO_ODOM_MARK; the replay's
 # EKF runs in 2D, z = 0), so the test tells it from the replay's.
-# - kohlfahrt_log: as recorded, the way a Kohlfahrt log from the Humble
-#   robot looks (with the IMU and the localisation's output).
-# - legacy_log: as a legacy log looks after the legacy-log converter
-#   (pilsbot_log_tools' convert_legacy_bag): no /imu/data, no localisation
+# - humble_kohlfahrt_log: as recorded, the way a Kohlfahrt log from the
+#   Humble robot looks (with the IMU and the localisation's output).
+# - converted_legacy_log: as a legacy log looks after the legacy-log
+#   converter (pilsbot_log_tools' convert_legacy_bag; GLOSSARY.md: a
+#   Kohlfahrt log with current frames): no /imu/data, no localisation
 #   topics, no map -> odom; a /tf_static from an older URDF (no gps, no
 #   imu_link, front_camera_link elsewhere) with a frame the current URDF
 #   does not have (legacy_mount); and the covariances of the Foxy line:
@@ -124,10 +126,10 @@ STEERING_IN_THE_TURN = 0.08
 COMMAND_TOPIC = '/pilsbot_velocity_controller/cmd_vel'
 
 SCENARIOS = {
-    'kohlfahrt_log': {'imu': True, 'localization_in_bag': True, 'joint_states': True,
-                      'legacy': False},
-    'legacy_log': {'imu': False, 'localization_in_bag': False, 'joint_states': True,
-                   'legacy': True},
+    'humble_kohlfahrt_log': {'imu': True, 'localization_in_bag': True, 'joint_states': True,
+                             'legacy': False},
+    'converted_legacy_log': {'imu': False, 'localization_in_bag': False,
+                             'joint_states': True, 'legacy': True},
     'no_joint_states': {'imu': True, 'localization_in_bag': True, 'joint_states': False,
                         'legacy': False},
 }
@@ -659,7 +661,7 @@ class TestReplay(unittest.TestCase):
                            f'{scenario}: the front axle never steered')
 
     def test_6_the_estimate_is_the_one_recorded_live(self, scenario):
-        # Without the IMU (legacy_log) the EKF has less to fuse than it had
+        # Without the IMU (converted_legacy_log) the EKF has less to fuse than it had
         # live: compared and logged, with the ground-truth tolerances.
         recorded = self.recorded(scenario)
         pairs = []
