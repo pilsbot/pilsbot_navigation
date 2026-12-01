@@ -74,7 +74,7 @@ def test_the_ekf_is_checked_from_25_m_with_an_unknown_heading():
 
 
 def test_rtabmap_is_checked_from_20_m():
-    # 15 deg off until 18 m in one of eight runs; 4.4 deg at worst from 20 m.
+    # 15 deg off until 18 m in one of eight runs; 5.3 deg at worst from 20 m.
     assert CHECK_FROM['rtabmap'] == 20.0
     for name, scenario in SCENARIOS.items():
         if 'rtabmap' in scenario['backends']:

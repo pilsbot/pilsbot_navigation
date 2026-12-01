@@ -16,9 +16,10 @@ BACKENDS = ('rtabmap', 'ekf')
 # runs support them). From 15 m it is not safe: in the review of #13 it was
 # within 3.9 deg and 2.4 m from 15 m on in all four scenarios, but in one
 # of the next four runs its heading stayed 15 deg off until 18 m (180 deg;
-# 30.6 deg at 10.3 m in another). From 20 m on the worst of those eight
-# runs was 4.4 deg and 3.3 m. Its map frame was placed (after MIN_TRACK)
-# after 6.3 to 14.3 m.
+# 30.6 deg at 10.3 m in another). From 20 m on the worst of 11 further
+# runs was 5.3 deg and 3.8 m. Its map frame was placed (after MIN_TRACK)
+# after 6.3 to 14.3 m (24.3 m once, when rtabmap got no images for 80 s on
+# a busy machine).
 HEADING_TOLERANCE = math.radians(10.0)
 POSITION_TOLERANCE = 6.0
 CHECK_FROM = {'ekf': 25.0, 'rtabmap': 20.0}
@@ -34,10 +35,11 @@ MIN_TRACK = 5.0
 # agree from where both are checked on (the EKF from 25 m), and not before
 # the reference EKF's heading initialiser has reset it (its GNSS input
 # starts only once rtabmap_map is placed: it reset after 20.3 to 25.3 m).
-# Both follow the same GNSS: 0.26-0.78 m apart on average, at most 1.09 m,
-# in five runs (the spike: 0.67 m mean, 2.25 m max). The heading tolerance
-# is the two backends' worst heading errors added: the EKF's 7.7 deg (the
-# spike), rtabmap's 4.4 deg; measured at most 8.2 deg apart.
+# Both follow the same GNSS: 0.26-1.42 m apart on average, at most 1.77 m,
+# in 12 runs (the spike: 0.67 m mean, 2.25 m max). The heading tolerance is
+# the two backends' worst heading errors added: the EKF's 7.7 deg (the
+# spike), rtabmap's 5.3 deg (above), rounded down; measured at most 8.5 deg
+# apart.
 AGREEMENT_FROM = CHECK_FROM['ekf']
 AGREEMENT_POSITION = 3.0  # m
 AGREEMENT_HEADING = math.radians(12.0)
