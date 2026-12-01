@@ -23,6 +23,13 @@ if(BUILD_TESTING)
   # services.
   ament_add_pytest_test(test_localization_nodes test/test_localization_nodes.py
     TIMEOUT 120)
+  # The bag replay: which topics and transforms it plays (no ROS graph),
+  # replay.launch.py expanded for bags written in the test, and bag_tf_filter
+  # as a node in the test process.
+  ament_add_pytest_test(test_bag_replay test/test_bag_replay.py)
+  ament_add_pytest_test(test_replay_launch test/test_replay_launch.py)
+  ament_add_pytest_test(test_bag_tf_filter_node test/test_bag_tf_filter_node.py
+    TIMEOUT 120)
 
   # Headless Gazebo runs: the frame test (one per cloud:= pipeline), the
   # costmap test, the mapping test (one per input:=) and the localisation
@@ -55,6 +62,14 @@ if(BUILD_TESTING)
     RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
     TIMEOUT 1800
     LABELS "launch_test;gazebo")
+  # The replay test: replay.launch.py on the bag in test/data (recorded in
+  # the sim), as a new and as an old bag. No Gazebo; the bag plays 83 s per
+  # scenario. It skips itself where robot_localization,
+  # robot_state_publisher or pilsbot_description is missing.
+  add_launch_test(test/test_replay.launch.py
+    RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
+    TIMEOUT 900
+    LABELS "launch_test")
 endif()
 
 install(DIRECTORY launch config
