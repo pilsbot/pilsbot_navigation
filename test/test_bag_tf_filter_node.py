@@ -151,7 +151,7 @@ def test_without_joint_states_the_bags_moving_frames_reach_tf(ros):
 
 
 def test_the_bags_static_frames_the_urdf_has_do_not_reach_tf_static(ros):
-    # An old bag's /tf_static: the URDF's frames of its day (the current
+    # A legacy log's /tf_static: the URDF's frames of its day (the current
     # URDF's are robot_state_publisher's), and a frame the URDF does not have.
     context, executor, namespace = ros
     node, player = start(context, executor, namespace)

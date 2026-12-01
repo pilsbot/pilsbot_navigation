@@ -638,7 +638,7 @@ class TestReplay(unittest.TestCase):
         self.assertEqual(self.lookup('base_link', 'gps'), (0.3, 0.0, 0.4))
         self.assertEqual(self.lookup('base_link', 'imu_link'), (0.05, 0.0, 0.1))
         # front_camera_link 1 cm ahead of the front frame bar (current URDF),
-        # not where the old bag's /tf_static put it.
+        # not where the legacy log's /tf_static put it.
         self.assertEqual(self.lookup('front_frame_bar', 'front_camera_link'),
                          (0.01, 0.0, 0.0))
         # The moving joints: robot_state_publisher from the bag's

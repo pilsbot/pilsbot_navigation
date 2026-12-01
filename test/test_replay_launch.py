@@ -21,7 +21,8 @@ PACKAGE = Path(__file__).resolve().parents[1]
 LAUNCH_FILE = PACKAGE / 'launch' / 'replay.launch.py'
 FIXTURE = PACKAGE / 'test' / 'data' / 'replay_citysim_block'
 
-NEW_BAG = {
+# A Kohlfahrt log from the Humble robot, recorded while the localisation ran.
+KOHLFAHRT_LOG = {
     '/tf': 'tf2_msgs/msg/TFMessage',
     '/tf_static': 'tf2_msgs/msg/TFMessage',
     '/robot_description': 'std_msgs/msg/String',
@@ -32,8 +33,9 @@ NEW_BAG = {
     '/gps/filtered': 'sensor_msgs/msg/NavSatFix',
     '/odometry/global': 'nav_msgs/msg/Odometry',
 }
-OLD_BAG = {topic: kind for topic, kind in NEW_BAG.items()
-           if topic not in ('/imu/data', '/gps/filtered', '/odometry/global')}
+# A legacy log after the legacy-log converter: odometry and GNSS.
+LEGACY_LOG = {topic: kind for topic, kind in KOHLFAHRT_LOG.items()
+              if topic not in ('/imu/data', '/gps/filtered', '/odometry/global')}
 # recording.yaml's commands group, as log_kohl.launch.py groups:=all records it.
 COMMANDS = {
     '/joy': 'sensor_msgs/msg/Joy',
@@ -56,18 +58,18 @@ def write_bag(path, topics):
 
 
 @pytest.fixture
-def new_bag(tmp_path):
-    return write_bag(tmp_path / 'new', NEW_BAG)
+def kohlfahrt_log(tmp_path):
+    return write_bag(tmp_path / 'kohlfahrt', KOHLFAHRT_LOG)
 
 
 @pytest.fixture
-def old_bag(tmp_path):
-    return write_bag(tmp_path / 'old', OLD_BAG)
+def legacy_log(tmp_path):
+    return write_bag(tmp_path / 'legacy', LEGACY_LOG)
 
 
 @pytest.fixture
 def bag_with_commands(tmp_path):
-    return write_bag(tmp_path / 'commands', {**NEW_BAG, **COMMANDS})
+    return write_bag(tmp_path / 'commands', {**KOHLFAHRT_LOG, **COMMANDS})
 
 
 @pytest.fixture
@@ -156,7 +158,7 @@ def test_a_missing_bag_stops_the_launch(tmp_path):
 
 @pytest.mark.parametrize('missing', ['/fix', '/odom', '/tf'])
 def test_a_bag_without_what_the_localisation_needs_stops_the_launch(tmp_path, missing):
-    path = write_bag(tmp_path / 'bag', {t: k for t, k in NEW_BAG.items() if t != missing})
+    path = write_bag(tmp_path / 'bag', {t: k for t, k in KOHLFAHRT_LOG.items() if t != missing})
 
     with pytest.raises(RuntimeError, match=missing):
         Launched(bag=str(path))
@@ -167,30 +169,30 @@ def test_a_bag_without_what_the_localisation_needs_stops_the_launch(tmp_path, mi
     ('exclude_topics', 'imu/data'),
     ('foxglove_port', '0'), ('foxglove_port', '65536'), ('foxglove_port', '8765.9'),
     ('foxglove_port', '8765.0'), ('foxglove_port', 'port'), ('foxglove_port', '')])
-def test_bad_values_stop_the_launch(new_bag, name, value):
+def test_bad_values_stop_the_launch(kohlfahrt_log, name, value):
     with pytest.raises(RuntimeError, match=name):
-        Launched(bag=str(new_bag), foxglove='true', **{name: value})
+        Launched(bag=str(kohlfahrt_log), foxglove='true', **{name: value})
 
 
 @pytest.mark.parametrize('name, value', [
     ('covariances', 'foxy'), ('recorded_epe', 'foxy'), ('commands', 'yes')])
-def test_choices_stop_the_launch(new_bag, name, value):
+def test_choices_stop_the_launch(kohlfahrt_log, name, value):
     with pytest.raises(Exception, match=name):
-        Launched(bag=str(new_bag), **{name: value})
+        Launched(bag=str(kohlfahrt_log), **{name: value})
 
 
 # --- The player ------------------------------------------------------------------------
 
-def test_the_bag_is_played_with_the_clock(new_bag):
-    timer, cmd = Launched(bag=str(new_bag)).player()
+def test_the_bag_is_played_with_the_clock(kohlfahrt_log):
+    timer, cmd = Launched(bag=str(kohlfahrt_log)).player()
 
-    assert cmd[:4] == ['ros2', 'bag', 'play', str(new_bag)]
+    assert cmd[:4] == ['ros2', 'bag', 'play', str(kohlfahrt_log)]
     assert cmd[cmd.index('--clock') + 1] == str(CLOCK_RATE)
 
 
-def test_playback_starts_after_the_delay(new_bag):
+def test_playback_starts_after_the_delay(kohlfahrt_log):
     # The localisation subscribes first, or it misses the first messages.
-    launched = Launched(bag=str(new_bag), delay='4.5')
+    launched = Launched(bag=str(kohlfahrt_log), delay='4.5')
     timer, _ = launched.player()
     period = timer.period
     if not isinstance(period, float):
@@ -199,15 +201,15 @@ def test_playback_starts_after_the_delay(new_bag):
     assert period == 4.5
 
 
-def test_a_new_bag_is_played_without_the_localisation_and_robot_description(new_bag):
-    played = Launched(bag=str(new_bag)).played_topics()
+def test_a_kohlfahrt_log_is_played_without_the_localisation_and_robot_description(kohlfahrt_log):
+    played = Launched(bag=str(kohlfahrt_log)).played_topics()
 
     assert sorted(played) == ['/fix', '/imu/data', '/joint_states', '/odom', '/tf',
                               '/tf_static']
 
 
-def test_an_old_bag_is_played_without_imu(old_bag):
-    launched = Launched(bag=str(old_bag))
+def test_a_legacy_log_is_played_without_imu(legacy_log):
+    launched = Launched(bag=str(legacy_log))
 
     assert sorted(launched.played_topics()) == ['/fix', '/joint_states', '/odom', '/tf',
                                                 '/tf_static']
@@ -215,15 +217,15 @@ def test_an_old_bag_is_played_without_imu(old_bag):
                for message in launched.messages())
 
 
-def test_exclude_topics_leaves_the_imu_out_of_a_new_bag(new_bag):
-    launched = Launched(bag=str(new_bag), exclude_topics='/imu/data')
+def test_exclude_topics_leaves_the_imu_out_of_a_kohlfahrt_log(kohlfahrt_log):
+    launched = Launched(bag=str(kohlfahrt_log), exclude_topics='/imu/data')
 
     assert '/imu/data' not in launched.played_topics()
     assert any('/imu/data' in message for message in launched.messages())
 
 
-def test_the_bags_tf_goes_to_the_filter(new_bag):
-    remaps = Launched(bag=str(new_bag)).player_remaps()
+def test_the_bags_tf_goes_to_the_filter(kohlfahrt_log):
+    remaps = Launched(bag=str(kohlfahrt_log)).player_remaps()
 
     assert remaps['/tf'] == BAG_TF
     assert remaps['/tf_static'] == BAG_TF_STATIC
@@ -261,8 +263,8 @@ def controller_config():
     return config['pilsbot_velocity_controller']['ros__parameters']
 
 
-def test_odometry_and_fixes_get_the_current_covariances_by_default(new_bag):
-    launched = Launched(bag=str(new_bag))
+def test_odometry_and_fixes_get_the_current_covariances_by_default(kohlfahrt_log):
+    launched = Launched(bag=str(kohlfahrt_log))
     remaps = launched.player_remaps()
     parameters = launched.parameters('bag_covariances.py')
     controller = controller_config()
@@ -281,14 +283,14 @@ def test_odometry_and_fixes_get_the_current_covariances_by_default(new_bag):
     assert parameters['recorded_epe'] == 'driver_default'
 
 
-def test_recorded_epe_passes_to_bag_covariances(new_bag):
-    launched = Launched(bag=str(new_bag), recorded_epe='current')
+def test_recorded_epe_passes_to_bag_covariances(kohlfahrt_log):
+    launched = Launched(bag=str(kohlfahrt_log), recorded_epe='current')
 
     assert launched.parameters('bag_covariances.py')['recorded_epe'] == 'current'
 
 
-def test_covariances_recorded_plays_odometry_and_fixes_as_they_are(new_bag):
-    launched = Launched(bag=str(new_bag), covariances='recorded')
+def test_covariances_recorded_plays_odometry_and_fixes_as_they_are(kohlfahrt_log):
+    launched = Launched(bag=str(kohlfahrt_log), covariances='recorded')
     remaps = launched.player_remaps()
 
     assert 'bag_covariances.py' not in launched.executables()
@@ -299,59 +301,59 @@ def test_covariances_recorded_plays_odometry_and_fixes_as_they_are(new_bag):
 
 # --- Warnings -------------------------------------------------------------------------
 
-def test_a_start_offset_warns_of_the_static_frames_before_it(new_bag):
+def test_a_start_offset_warns_of_the_static_frames_before_it(kohlfahrt_log):
     # Humble's player skips everything before the offset, /tf_static too.
-    messages = '\n'.join(Launched(bag=str(new_bag), start_offset='30').messages())
+    messages = '\n'.join(Launched(bag=str(kohlfahrt_log), start_offset='30').messages())
 
     assert '/tf_static' in messages and 'start_offset' in messages
 
 
-def test_no_warning_of_static_frames_from_the_start(new_bag):
-    messages = '\n'.join(Launched(bag=str(new_bag)).messages())
+def test_no_warning_of_static_frames_from_the_start(kohlfahrt_log):
+    messages = '\n'.join(Launched(bag=str(kohlfahrt_log)).messages())
 
     assert 'start_offset' not in messages
 
 
-def test_the_default_domain_warns_that_the_robot_may_get_the_replay(new_bag, no_domain):
-    messages = '\n'.join(Launched(bag=str(new_bag)).messages())
+def test_the_default_domain_warns_that_the_robot_may_get_the_replay(kohlfahrt_log, no_domain):
+    messages = '\n'.join(Launched(bag=str(kohlfahrt_log)).messages())
 
     assert 'ROS_DOMAIN_ID' in messages and 'ROS_LOCALHOST_ONLY' in messages
 
 
 @pytest.mark.parametrize('variable, value', [('ROS_DOMAIN_ID', '64'),
                                              ('ROS_LOCALHOST_ONLY', '1')])
-def test_an_own_domain_does_not_warn(new_bag, no_domain, monkeypatch, variable, value):
+def test_an_own_domain_does_not_warn(kohlfahrt_log, no_domain, monkeypatch, variable, value):
     monkeypatch.setenv(variable, value)
 
-    messages = '\n'.join(Launched(bag=str(new_bag)).messages())
+    messages = '\n'.join(Launched(bag=str(kohlfahrt_log)).messages())
 
     assert 'ROS_LOCALHOST_ONLY' not in messages
 
 
 @pytest.mark.parametrize('value', ['0', ''])
-def test_domain_0_is_the_default_domain(new_bag, no_domain, monkeypatch, value):
+def test_domain_0_is_the_default_domain(kohlfahrt_log, no_domain, monkeypatch, value):
     monkeypatch.setenv('ROS_DOMAIN_ID', value)
 
-    messages = '\n'.join(Launched(bag=str(new_bag)).messages())
+    messages = '\n'.join(Launched(bag=str(kohlfahrt_log)).messages())
 
     assert 'ROS_LOCALHOST_ONLY' in messages
 
 
-def test_rate_and_start_offset_pass_to_the_player(new_bag):
-    launched = Launched(bag=str(new_bag), rate='0.5', start_offset='20')
+def test_rate_and_start_offset_pass_to_the_player(kohlfahrt_log):
+    launched = Launched(bag=str(kohlfahrt_log), rate='0.5', start_offset='20')
 
     assert launched.play_option('--rate') == ['0.5']
     assert launched.play_option('--start-offset') == ['20.0']
 
 
-def test_the_end_of_the_bag_is_reported(new_bag):
-    handlers = Launched(bag=str(new_bag)).of_type(RegisterEventHandler)
+def test_the_end_of_the_bag_is_reported(kohlfahrt_log):
+    handlers = Launched(bag=str(kohlfahrt_log)).of_type(RegisterEventHandler)
 
     assert len(handlers) == 1
 
 
-def test_what_is_not_played_is_logged(new_bag):
-    messages = '\n'.join(Launched(bag=str(new_bag)).messages())
+def test_what_is_not_played_is_logged(kohlfahrt_log):
+    messages = '\n'.join(Launched(bag=str(kohlfahrt_log)).messages())
 
     for topic in ['/gps/filtered', '/odometry/global', '/robot_description']:
         assert topic in messages
@@ -359,8 +361,8 @@ def test_what_is_not_played_is_logged(new_bag):
 
 # --- The current URDF's frames -----------------------------------------------------
 
-def test_robot_state_publisher_publishes_the_current_urdf_in_bag_time(new_bag):
-    launched = Launched(bag=str(new_bag))
+def test_robot_state_publisher_publishes_the_current_urdf_in_bag_time(kohlfahrt_log):
+    launched = Launched(bag=str(kohlfahrt_log))
     parameters = launched.parameters('robot_state_publisher')
 
     assert parameters['use_sim_time'] is True
@@ -369,15 +371,15 @@ def test_robot_state_publisher_publishes_the_current_urdf_in_bag_time(new_bag):
         assert f'<link name="{frame}"' in description
 
 
-def test_robot_state_publisher_reads_the_bags_joint_states(new_bag):
-    remappings = Launched(bag=str(new_bag)).remappings('robot_state_publisher')
+def test_robot_state_publisher_reads_the_bags_joint_states(kohlfahrt_log):
+    remappings = Launched(bag=str(kohlfahrt_log)).remappings('robot_state_publisher')
 
     assert remappings.get('joint_states', '/joint_states') == '/joint_states'
 
 
 def test_the_tf_filter_knows_the_urdf_and_whether_the_bag_has_joint_states(
-        tmp_path, new_bag):
-    launched = Launched(bag=str(new_bag))
+        tmp_path, kohlfahrt_log):
+    launched = Launched(bag=str(kohlfahrt_log))
     parameters = launched.parameters('bag_tf_filter.py')
 
     assert parameters['use_sim_time'] is True
@@ -386,34 +388,34 @@ def test_the_tf_filter_knows_the_urdf_and_whether_the_bag_has_joint_states(
     assert parameters['joint_states'] is True
 
     without = write_bag(tmp_path / 'no_joints',
-                        {t: k for t, k in NEW_BAG.items() if t != '/joint_states'})
+                        {t: k for t, k in KOHLFAHRT_LOG.items() if t != '/joint_states'})
     assert Launched(bag=str(without)).parameters('bag_tf_filter.py')['joint_states'] is False
 
 
-def test_the_tf_filter_reads_the_played_tf_and_publishes_tf(new_bag):
-    remappings = Launched(bag=str(new_bag)).remappings('bag_tf_filter.py')
+def test_the_tf_filter_reads_the_played_tf_and_publishes_tf(kohlfahrt_log):
+    remappings = Launched(bag=str(kohlfahrt_log)).remappings('bag_tf_filter.py')
 
     assert remappings == {'bag/tf': BAG_TF, 'bag/tf_static': BAG_TF_STATIC,
                           'tf': '/tf', 'tf_static': '/tf_static'}
 
 
-def test_robot_profile_selects_the_urdf(new_bag, tmp_path):
+def test_robot_profile_selects_the_urdf(kohlfahrt_log, tmp_path):
     with pytest.raises(Exception, match='no_such_profile'):
-        Launched(bag=str(new_bag), robot_profile=str(tmp_path / 'no_such_profile.yaml'))
+        Launched(bag=str(kohlfahrt_log), robot_profile=str(tmp_path / 'no_such_profile.yaml'))
 
 
 # --- The localisation -------------------------------------------------------------------
 
-def test_the_localisation_is_the_ekf_backend_in_bag_time(new_bag):
-    path, arguments = Launched(bag=str(new_bag)).localization()
+def test_the_localisation_is_the_ekf_backend_in_bag_time(kohlfahrt_log):
+    path, arguments = Launched(bag=str(kohlfahrt_log)).localization()
 
     assert path == PACKAGE / 'launch' / 'localization.launch.py'
     assert arguments['backend'] == 'ekf'
     assert arguments['use_sim_time'] == 'true'
 
 
-def test_site_datum_and_start_heading_pass_to_the_localisation(new_bag):
-    _, arguments = Launched(bag=str(new_bag), site='/sites/elsewhere.yaml',
+def test_site_datum_and_start_heading_pass_to_the_localisation(kohlfahrt_log):
+    _, arguments = Launched(bag=str(kohlfahrt_log), site='/sites/elsewhere.yaml',
                             datum='first_fix', start_heading='90').localization()
 
     assert arguments['site'] == '/sites/elsewhere.yaml'
@@ -421,8 +423,8 @@ def test_site_datum_and_start_heading_pass_to_the_localisation(new_bag):
     assert arguments['start_heading'] == '90'
 
 
-def test_the_localisation_defaults_are_the_localisation_launch_files(new_bag):
-    _, arguments = Launched(bag=str(new_bag)).localization()
+def test_the_localisation_defaults_are_the_localisation_launch_files(kohlfahrt_log):
+    _, arguments = Launched(bag=str(kohlfahrt_log)).localization()
 
     assert arguments['site'] == 'bremen_marktplatz'
     assert arguments['datum'] == 'site'
@@ -431,25 +433,25 @@ def test_the_localisation_defaults_are_the_localisation_launch_files(new_bag):
 
 # --- Foxglove -----------------------------------------------------------------------------
 
-def test_foxglove_bridge_is_off_with_foxglove_false(new_bag):
-    executables = [node.node_executable for node in Launched(bag=str(new_bag)).of_type(Node)]
+def test_foxglove_bridge_is_off_with_foxglove_false(kohlfahrt_log):
+    executables = [node.node_executable for node in Launched(bag=str(kohlfahrt_log)).of_type(Node)]
 
     assert 'foxglove_bridge' not in executables
 
 
-def test_foxglove_bridge_shows_the_replay_read_only(new_bag):
-    launched = Launched(bag=str(new_bag), foxglove='true', foxglove_port='8790')
+def test_foxglove_bridge_shows_the_replay_read_only(kohlfahrt_log):
+    launched = Launched(bag=str(kohlfahrt_log), foxglove='true', foxglove_port='8790')
     parameters = launched.parameters('foxglove_bridge')
 
     assert parameters['use_sim_time'] is True
     assert parameters['port'] == 8790
-    assert Launched(bag=str(new_bag), foxglove='true', foxglove_port='65535') \
+    assert Launched(bag=str(kohlfahrt_log), foxglove='true', foxglove_port='65535') \
         .parameters('foxglove_bridge')['port'] == 65535
     assert parameters['capabilities'] == ['connectionGraph', 'assets']
 
 
-def test_foxglove_is_on_by_default(new_bag):
-    context, actions = expand_launch_file(LAUNCH_FILE, bag=str(new_bag))
+def test_foxglove_is_on_by_default(kohlfahrt_log):
+    context, actions = expand_launch_file(LAUNCH_FILE, bag=str(kohlfahrt_log))
 
     assert any(isinstance(action, Node) and action.node_executable == 'foxglove_bridge'
                for action in actions)
