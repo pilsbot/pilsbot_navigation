@@ -85,9 +85,9 @@ controller's `odom` -> `base_footprint` the frames are `map` -> `odom` ->
 | `input` | `depth` (default), `stereo` | which images rtabmap maps |
 | `use_sim_time` | `false` (default), `true` | `true` in the simulation |
 | `sync` | `approximate` (default), `exact` | how the images of a pair are matched |
-| `delete_db_on_start` | `false` (default), `true` | `true`: start a new map (needed with `gps:=true`) |
+| `delete_db_on_start` | `false` (default), `true` | `true`: start a new map (use it with `gps:=true`) |
 | `database_path` | default `~/.ros/rtabmap.db` | the map database |
-| `gps` | `false` (default), `true` | `true`: `/fix` as priors in the graph; needs `delete_db_on_start:=true` |
+| `gps` | `false` (default), `true` | `true`: `/fix` as priors in the graph; with `delete_db_on_start:=false` the launch warns (see below) |
 | `map_frame` | `map` (default), `rtabmap_map` | rtabmap's map frame; `localization.launch.py backend:=rtabmap` sets `rtabmap_map` |
 
 - **`input:=depth`:** the left mono image and the depth image
@@ -125,12 +125,15 @@ controller's `odom` -> `base_footprint` the frames are `map` -> `odom` ->
   database keeps the earlier sessions' priors, relative to their own
   origins: once a loop closure joined the sessions, the optimiser would
   fit priors that disagree by the distance between the origins (metres,
-  even from the same parking spot). So **`gps:=true` needs
-  `delete_db_on_start:=true`**; the launch refuses a continued database.
-  Mapping several sessions with GNSS, or localising with GNSS in an
-  earlier map, needs another way (M4). `Rtabmap/LoopGPS` (on) looks for
-  loop closures only near the current fix. rtabmap puts `base_footprint` at the fix: it ignores the
-  antenna's offset (0.30 m ahead, URDF placeholder).
+  even from the same parking spot). So **use `gps:=true` with
+  `delete_db_on_start:=true`**. With a continued database the launch logs
+  **one warning** with this consequence and continues it all the same;
+  the map frame is then at the newest session's origin (but see
+  `rtabmap_map_offset` below). Multi-session mapping with GNSS (and
+  localising with GNSS in an earlier map) is respecified later
+  (pilsbot/pilsbot_vscode_ws#41, section Later). `Rtabmap/LoopGPS` (on) looks for loop closures
+  only near the current fix. rtabmap puts `base_footprint` at the fix: it
+  ignores the antenna's offset (0.30 m ahead, URDF placeholder).
 
 On the robot, `mjpeg_node` needs to publish `camera_info` and, for
 `input:=depth`, the depth image (see above). The JPEG images need decoding
@@ -168,8 +171,8 @@ cameras (as `mapping.launch.py`), `backend:=ekf` `/imu/data` (in
 | `start_heading` | empty (default), degrees | `backend:=ekf` only: the heading at the start, east-north (0 east, 90 north); empty: unknown |
 | `publish_tf` | `true` (default), `false` | `backend:=ekf` only: `false` runs the EKF without `map` -> `odom`, beside another localisation |
 | `input`, `sync` | as `mapping.launch.py` | `backend:=rtabmap` only |
-| `delete_db_on_start` | `true` (default) | `backend:=rtabmap` only: a new map in every run; `false` stops the launch (see `gps:=true` above) |
-| `database_path` | default `~/.ros/rtabmap_localization.db` | `backend:=rtabmap` only: deleted at every start, so not `mapping.launch.py`'s map |
+| `delete_db_on_start` | `true` (default), `false` | `backend:=rtabmap` only: a new map in every run; `false` continues the database with one warning: rtabmap takes a new GNSS origin in every run (see `gps:=true` above; respecified later) |
+| `database_path` | default `~/.ros/rtabmap_localization.db` | `backend:=rtabmap` only: deleted at every start (`delete_db_on_start:=true`), so not `mapping.launch.py`'s map |
 
 `mapping.launch.py`'s `gps` and `map_frame` appear in `--show-args` too,
 but this launch file sets them (`gps:=true map_frame:=rtabmap_map`):
@@ -201,6 +204,13 @@ arguments given in the include, as the localisation test does.
   GNSS does not fix rtabmap's heading: 16° off after 2 m, 8° after 4 m in
   the spike), checks it every 10 s and moves it when the origin moves (a
   new session, another datum). Until then `map` has no link to `odom`.
+  With a continued database (`delete_db_on_start:=false`, one warning),
+  until the new session's fixes span 5 m, `rtabmap_map` may sit at the
+  previous session's origin: rtabmap loads that session's last nodes, so
+  its graph is the previous session's at first, and the node publishes
+  that origin if those fixes span 5 m; `map` -> `rtabmap_map`,
+  `/gps/filtered` and the pose in `map` are then off by the distance
+  between the two origins.
 - Spanning 5 m does not make rtabmap's heading right when its graph is
   sparse (rtabmap starved of images, #7): `rtabmap_map` was once placed
   after 18.3 m with rtabmap's heading about 105° off, and in other runs

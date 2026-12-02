@@ -18,15 +18,19 @@ g2o.
 gps:=true adds /fix to the graph: rtabmap stores the fix nearest to each
 node's stamp with the node and puts the node there as a prior. Its map frame
 is then east-north at its GNSS origin (the first fix it stored in this run),
-not at the start pose. gps:=true needs delete_db_on_start:=true: rtabmap
+not at the start pose. Use gps:=true with delete_db_on_start:=true: rtabmap
 0.23 takes a new GNSS origin in every run, also in a continued database,
-whose earlier priors are relative to the old origin. map_frame names
-rtabmap's map frame: localization.launch.py backend:=rtabmap renames it
-rtabmap_map and places it in the site's map.
+whose earlier sessions' priors are relative to their own origins. With
+delete_db_on_start:=false the launch logs a warning and continues the
+database all the same; multi-session mapping with GNSS is respecified
+later (pilsbot/pilsbot_vscode_ws#41, section Later). map_frame names rtabmap's map
+frame: localization.launch.py backend:=rtabmap renames it rtabmap_map and
+places it in the site's map.
 """
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
+import launch.logging
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -78,7 +82,9 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'gps', default_value='false', choices=['true', 'false'],
             description='true: /fix as priors in the graph (map east-north at rtabmap\'s '
-                        'GNSS origin; needs delete_db_on_start:=true). false: no GNSS.'),
+                        'GNSS origin, a new one in every run; with delete_db_on_start:=false '
+                        'the launch warns: the earlier sessions\' priors disagree). '
+                        'false: no GNSS.'),
         DeclareLaunchArgument(
             'map_frame', default_value='map', choices=MAP_FRAMES,
             description='rtabmap\'s map frame. localization.launch.py backend:=rtabmap '
@@ -165,27 +171,48 @@ def rtabmap_node(use_sim_time, database_path, delete_db_on_start, gps, map_frame
         arguments=['-d'] if delete_db_on_start else [])
 
 
-def check_gnss_database(gps, delete_db_on_start):
-    """Refuse GNSS priors in a continued database."""
-    if gps and not delete_db_on_start:
-        # rtabmap 0.23.14 (corelib/src/Memory.cpp): Memory::clear() resets
-        # _gpsOrigin at every start, Memory::createSignature() sets it from
-        # the first fix stored with a node. The database keeps the earlier
-        # sessions' prior links, relative to their own origins; once a loop
-        # closure joins the sessions, the optimiser would fit priors that
-        # disagree by the distance between the origins (metres, even from
-        # the same parking spot).
-        raise RuntimeError(
-            'gps:=true needs delete_db_on_start:=true: rtabmap takes a new GNSS origin in '
-            'every run, and the priors already in a continued database are relative to '
-            'the old one.')
+def gnss_database_warning(gps, delete_db_on_start, map_frame):
+    """Return the warning for GNSS priors in a continued database, or None."""
+    if not gps or delete_db_on_start:
+        return None
+    # rtabmap 0.23.14 (corelib/src/Memory.cpp): Memory::clear() resets
+    # _gpsOrigin at every start, Memory::createSignature() sets it from
+    # the first fix stored with a node. The database keeps the earlier
+    # sessions' prior links, relative to their own origins; once a loop
+    # closure joins the sessions, the optimiser fits priors that disagree
+    # by the distance between the origins (metres, even from the same
+    # parking spot). Allowed with this warning until multi-session mapping
+    # with GNSS is respecified (pilsbot/pilsbot_vscode_ws#41, section Later).
+    if map_frame == 'rtabmap_map':
+        # rtabmap 0.23.13 loads the previous session's last nodes into
+        # working memory (Memory::loadDataFromDb -> loadLastNodes), so its
+        # graph (get_map_data) is the previous session's until the new one
+        # has nodes; rtabmap_map_offset publishes nothing for the new
+        # session until its fixes span min_track.
+        frame = ('rtabmap_map_offset places rtabmap_map at the newest session\'s GNSS origin '
+                 'in map; until the new session\'s fixes span min_track (5 m), rtabmap_map '
+                 'may sit at the previous session\'s origin')
+    else:
+        frame = f'rtabmap\'s map frame ({map_frame}) is east-north at the newest session\'s ' \
+                'GNSS origin'
+    return (
+        'gps:=true with delete_db_on_start:=false continues the database: rtabmap (0.23) '
+        'takes a new GNSS origin in every run, and the earlier sessions\' GNSS priors are '
+        'relative to their own origins. Once a loop closure joins the sessions, the optimiser '
+        'fits priors that disagree by the distance between the origins. '
+        f'{frame}. Multi-session mapping with GNSS is respecified later '
+        '(pilsbot/pilsbot_vscode_ws#41, section Later); for a consistent map pass '
+        'delete_db_on_start:=true.')
 
 
 def launch_setup(context):
     use_sim_time = LaunchConfiguration('use_sim_time').perform(context) == 'true'
     gps = LaunchConfiguration('gps').perform(context) == 'true'
     delete_db_on_start = LaunchConfiguration('delete_db_on_start').perform(context) == 'true'
-    check_gnss_database(gps, delete_db_on_start)
+    map_frame = LaunchConfiguration('map_frame').perform(context)
+    warning = gnss_database_warning(gps, delete_db_on_start, map_frame)
+    if warning is not None:
+        launch.logging.get_logger('mapping.launch.py').warning(warning)
     approximate = LaunchConfiguration('sync').perform(context) == 'approximate'
     sync_parameters = {'use_sim_time': use_sim_time, 'approx_sync': approximate}
     if approximate:
@@ -195,6 +222,5 @@ def launch_setup(context):
         sync_node(LaunchConfiguration('input').perform(context), sync_parameters),
         rtabmap_node(use_sim_time,
                      LaunchConfiguration('database_path').perform(context),
-                     delete_db_on_start, gps,
-                     LaunchConfiguration('map_frame').perform(context)),
+                     delete_db_on_start, gps, map_frame),
     ]

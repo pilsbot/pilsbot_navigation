@@ -10,9 +10,13 @@ This node publishes it on /tf_static, the only link between the two; rtabmap
 publishes rtabmap_map -> odom, the controller odom -> base_footprint.
 
 - The origin comes from rtabmap's graph (get_map_data; rtabmap_origin.py
-  has how): node 1's fix in a new database (the launch files allow GNSS
-  priors only in a new one; in a continued one it would be the newest
-  session's origin). Not from the first /fix this node sees.
+  has how): node 1's fix in a new database; in a continued one (the
+  launch files warn about it) the newest session's origin. Not from the
+  first /fix this node sees. In a continued database the graph's newest
+  session is the previous one until the new session has nodes (rtabmap
+  loads its last nodes), and the new session's origin is ignored until its
+  fixes span min_track: until then rtabmap_map may sit at the previous
+  session's origin (published if that session's fixes span min_track).
 - The offset is published only once the session's nodes with fixes span
   min_track metres of odometry: before that rtabmap's heading is not fixed
   by the GNSS (the spike: 16 deg off after 2 m, 8 deg after 4 m). While the
