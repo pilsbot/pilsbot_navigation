@@ -502,7 +502,7 @@ class TestLocalization(unittest.TestCase):
                 driven, standing, east - truth[0] - ANTENNA_AHEAD * math.cos(truth[2]),
                 north - truth[1] - ANTENNA_AHEAD * math.sin(truth[2])))
 
-    def report_gnss_error(self, run):
+    def report_gnss_error(self, run, checked_from):
         """Log the relay's GNSS error against the ground-truth antenna (for the record)."""
         errors = self.gnss_errors
         if not errors:
@@ -512,6 +512,13 @@ class TestLocalization(unittest.TestCase):
         self.node.get_logger().info(
             f'{run}: GNSS error of the {len(errors)} fixes matched to ground truth: mean '
             f'{np.mean(size):.2f} m, max {np.max(size):.2f} m')
+        # Where the estimate is checked while driving: what an estimator
+        # that followed the fixes would err by.
+        checked = [math.hypot(e[2], e[3]) for e in errors if not e[1] and e[0] >= checked_from]
+        if checked:
+            self.node.get_logger().info(
+                f'{run}: GNSS error of the {len(checked)} fixes from {checked_from:g} m driven '
+                f'on: mean {np.mean(checked):.2f} m, max {np.max(checked):.2f} m')
         standing = [e for e in errors if e[1]]
         moments = [('first', errors[0])]
         if standing:
@@ -641,7 +648,7 @@ class TestLocalization(unittest.TestCase):
             f'{run}: map\'s origin at ({self.map_origin[0]:.3f}, {self.map_origin[1]:.3f}) in '
             f'Gazebo\'s world frame')
 
-        self.report_gnss_error(run)
+        self.report_gnss_error(run, check_from(backend, scenario))
         self.report_standing(run, backend)
         rows = [(s.driven,) + pose_errors(s.estimate, in_map(s.truth, self.map_origin))
                 for s in self.samples if s.estimate is not None and s.truth is not None]

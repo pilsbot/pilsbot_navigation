@@ -590,7 +590,7 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   must agree within 3 m and 12°. The route's ground truth must keep the
   robot (1.05 m radius) on the streets. After the shutdown this package's
   nodes must have exited with 0. It logs the errors along the route, the
-  GNSS error over the run, rtabmap's update rate and the wall time. About
+  GNSS error over the run and from where the estimate is checked, rtabmap's update rate and the wall time. About
   a minute per `ekf` run (2 for `long_standing`) and 4 per `rtabmap` run
   (8 for `long_standing`): 14 minutes for `ekf`, 35 for `rtabmap`
   (2026-12-02); `PILSBOT_LOCALIZATION_BACKENDS=ekf` or
