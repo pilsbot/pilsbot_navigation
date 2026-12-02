@@ -12,7 +12,17 @@ controller's odom -> base_footprint transform at each pair's stamp (no
 visual odometry) and publishes map -> odom. Its topics are under /rtabmap,
 the occupancy grid on /map (for the global costmap's static layer). The map
 database is database_path (rtabmap's default, ~/.ros/rtabmap.db); it is kept
-and extended unless delete_db_on_start:=true.
+and extended unless delete_db_on_start:=true. The graph is optimised with
+g2o.
+
+gps:=true adds /fix to the graph: rtabmap stores the fix nearest to each
+node's stamp with the node and puts the node there as a prior. Its map frame
+is then east-north at its GNSS origin (the first fix it stored in this run),
+not at the start pose. gps:=true needs delete_db_on_start:=true: rtabmap
+0.23 takes a new GNSS origin in every run, also in a continued database,
+whose earlier priors are relative to the old origin. map_frame names
+rtabmap's map frame: localization.launch.py backend:=rtabmap renames it
+rtabmap_map and places it in the site's map.
 """
 
 from launch import LaunchDescription
@@ -33,6 +43,16 @@ RIGHT_INFO = '/camera/right/camera_info'
 # neighbouring frame's partner; far above the old 0.001 s, which dropped
 # pairs whose stamps were a millisecond apart.
 APPROXIMATE_SYNC_MAX_INTERVAL = 0.03
+
+# rtabmap's map frame: map on its own, rtabmap_map under
+# localization.launch.py backend:=rtabmap (its offset node publishes
+# map -> rtabmap_map).
+MAP_FRAMES = ['map', 'rtabmap_map']
+# Optimizer/Strategy 1: g2o. GTSAM (2), this build's default, flipped the
+# graph with GNSS priors and an unknown start heading in the M3 spike (an
+# 83 m / 41 deg jump at standstill); g2o did not
+# (pilsbot/pilsbot_navigation#9, spike pilsbot/pilsbot_simulation#19).
+G2O = '1'
 
 
 def generate_launch_description():
@@ -55,6 +75,14 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'database_path', default_value='~/.ros/rtabmap.db',
             description='The map database.'),
+        DeclareLaunchArgument(
+            'gps', default_value='false', choices=['true', 'false'],
+            description='true: /fix as priors in the graph (map east-north at rtabmap\'s '
+                        'GNSS origin; needs delete_db_on_start:=true). false: no GNSS.'),
+        DeclareLaunchArgument(
+            'map_frame', default_value='map', choices=MAP_FRAMES,
+            description='rtabmap\'s map frame. localization.launch.py backend:=rtabmap '
+                        'uses rtabmap_map.'),
         OpaqueFunction(function=launch_setup),
     ])
 
@@ -78,14 +106,19 @@ def sync_node(input_, parameters):
         remappings=remappings + [('rgbd_image', RGBD_IMAGE)])
 
 
-def rtabmap_node(use_sim_time, database_path, delete_db_on_start):
+def rtabmap_node(use_sim_time, database_path, delete_db_on_start, gps, map_frame):
+    remappings = [('rgbd_image', RGBD_IMAGE), ('map', '/map')]
+    if gps:
+        # rtabmap always subscribes to gps/fix; without gps:=true it stays
+        # /rtabmap/gps/fix, where nothing publishes.
+        remappings.append(('gps/fix', '/fix'))
     return Node(
         package='rtabmap_slam', executable='rtabmap', name='rtabmap',
         namespace=NAMESPACE, output='screen',
         parameters=[{
             'use_sim_time': use_sim_time,
             'frame_id': 'base_footprint',
-            'map_frame_id': 'map',
+            'map_frame_id': map_frame,
             # Set, so rtabmap takes the odometry from the controller's
             # odom -> base_footprint transform at each pair's stamp and does
             # not subscribe to /odom (the same odometry; rtabmap would take
@@ -118,13 +151,41 @@ def rtabmap_node(use_sim_time, database_path, delete_db_on_start):
             # segmentation's clustering would drop.
             'Grid/NoiseFilteringRadius': '0.1',
             'Grid/NoiseFilteringMinNeighbors': '5',
+            'Optimizer/Strategy': G2O,
+            # The GNSS priors (gps:=true): rtabmap ignores priors by default.
+            # A fix's prior weighs 1/error, error = the square root of the
+            # fix's largest variance (rtabmap_slam's gps/fix callback).
+            'Optimizer/PriorsIgnored': 'false' if gps else 'true',
+            # Loop closure candidates only within RGBD/LocalRadius of the
+            # current GNSS position (rtabmap's default): places that look
+            # alike far apart do not close loops. No effect without fixes.
+            'Rtabmap/LoopGPS': 'true',
         }],
-        remappings=[('rgbd_image', RGBD_IMAGE), ('map', '/map')],
+        remappings=remappings,
         arguments=['-d'] if delete_db_on_start else [])
+
+
+def check_gnss_database(gps, delete_db_on_start):
+    """Refuse GNSS priors in a continued database."""
+    if gps and not delete_db_on_start:
+        # rtabmap 0.23.14 (corelib/src/Memory.cpp): Memory::clear() resets
+        # _gpsOrigin at every start, Memory::createSignature() sets it from
+        # the first fix stored with a node. The database keeps the earlier
+        # sessions' prior links, relative to their own origins; once a loop
+        # closure joins the sessions, the optimiser would fit priors that
+        # disagree by the distance between the origins (metres, even from
+        # the same parking spot).
+        raise RuntimeError(
+            'gps:=true needs delete_db_on_start:=true: rtabmap takes a new GNSS origin in '
+            'every run, and the priors already in a continued database are relative to '
+            'the old one.')
 
 
 def launch_setup(context):
     use_sim_time = LaunchConfiguration('use_sim_time').perform(context) == 'true'
+    gps = LaunchConfiguration('gps').perform(context) == 'true'
+    delete_db_on_start = LaunchConfiguration('delete_db_on_start').perform(context) == 'true'
+    check_gnss_database(gps, delete_db_on_start)
     approximate = LaunchConfiguration('sync').perform(context) == 'approximate'
     sync_parameters = {'use_sim_time': use_sim_time, 'approx_sync': approximate}
     if approximate:
@@ -134,5 +195,6 @@ def launch_setup(context):
         sync_node(LaunchConfiguration('input').perform(context), sync_parameters),
         rtabmap_node(use_sim_time,
                      LaunchConfiguration('database_path').perform(context),
-                     LaunchConfiguration('delete_db_on_start').perform(context) == 'true'),
+                     delete_db_on_start, gps,
+                     LaunchConfiguration('map_frame').perform(context)),
     ]

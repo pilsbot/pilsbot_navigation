@@ -2,9 +2,10 @@
 
 Perception and navigation for Pilsbot: the OAK-D's point cloud, mapping
 with rtabmap, localisation in a georeferenced `map` from GNSS, odometry and
-the IMU (and its replay on recorded bags), the Nav2 costmap configuration
-(`config/costmaps.yaml`) and a standalone local costmap. The same launch
-files run on the robot and in the simulation (`pilsbot_simulation`).
+the cameras (rtabmap) or the IMU (an EKF; also on recorded bags), the Nav2
+costmap configuration (`config/costmaps.yaml`) and a standalone local
+costmap. The same launch files run on the robot and in the simulation
+(`pilsbot_simulation`).
 
 ## Point cloud: `perception.launch.py`
 
@@ -84,8 +85,10 @@ controller's `odom` -> `base_footprint` the frames are `map` -> `odom` ->
 | `input` | `depth` (default), `stereo` | which images rtabmap maps |
 | `use_sim_time` | `false` (default), `true` | `true` in the simulation |
 | `sync` | `approximate` (default), `exact` | how the images of a pair are matched |
-| `delete_db_on_start` | `false` (default), `true` | `true`: start a new map |
+| `delete_db_on_start` | `false` (default), `true` | `true`: start a new map (needed with `gps:=true`) |
 | `database_path` | default `~/.ros/rtabmap.db` | the map database |
+| `gps` | `false` (default), `true` | `true`: `/fix` as priors in the graph; needs `delete_db_on_start:=true` |
+| `map_frame` | `map` (default), `rtabmap_map` | rtabmap's map frame; `localization.launch.py backend:=rtabmap` sets `rtabmap_map` |
 
 - **`input:=depth`:** the left mono image and the depth image
   (`/camera/left/image_rect`, `/camera/stereo/depth`, both in
@@ -109,6 +112,25 @@ controller's `odom` -> `base_footprint` the frames are `map` -> `odom` ->
   rtabmap's other topics are under `/rtabmap` (`/rtabmap/mapGraph`,
   `/rtabmap/cloud_map`, ...). No viewer is started: Foxglove, or
   `rtabmap-databaseViewer ~/.ros/rtabmap.db` afterwards.
+- **Optimiser:** g2o (`Optimizer/Strategy: 1`). GTSAM, this build's
+  default, flipped the graph with GNSS priors and an unknown start heading
+  in the M3 spike (an 83 m / 41° jump at standstill).
+- **`gps:=true`:** rtabmap stores the fix nearest to each node's stamp
+  with the node and adds it to the graph as a prior
+  (`Optimizer/PriorsIgnored: false`; weight 1/error, error = the square
+  root of the fix's largest variance). The map frame is then east-north at
+  rtabmap's **GNSS origin**: the first fix it stored in this run, normally
+  node 1's. rtabmap 0.23 takes a new origin in every run, also when it
+  continues a database (`Memory::clear()` resets `_gpsOrigin`), while the
+  database keeps the earlier sessions' priors, relative to their own
+  origins: once a loop closure joined the sessions, the optimiser would
+  fit priors that disagree by the distance between the origins (metres,
+  even from the same parking spot). So **`gps:=true` needs
+  `delete_db_on_start:=true`**; the launch refuses a continued database.
+  Mapping several sessions with GNSS, or localising with GNSS in an
+  earlier map, needs another way (M4). `Rtabmap/LoopGPS` (on) looks for
+  loop closures only near the current fix. rtabmap puts `base_footprint` at the fix: it ignores the
+  antenna's offset (0.30 m ahead, URDF placeholder).
 
 On the robot, `mjpeg_node` needs to publish `camera_info` and, for
 `input:=depth`, the depth image (see above). The JPEG images need decoding
@@ -119,26 +141,83 @@ Without it, the sync node gets no left image and rtabmap builds no map.
 ## Localisation: `localization.launch.py`
 
 ```bash
-ros2 launch pilsbot_navigation localization.launch.py backend:=ekf                    # robot
-ros2 launch pilsbot_navigation localization.launch.py backend:=ekf use_sim_time:=true # simulation
+ros2 launch pilsbot_navigation localization.launch.py                                 # robot, rtabmap
+ros2 launch pilsbot_navigation localization.launch.py use_sim_time:=true           # simulation
+ros2 launch pilsbot_navigation localization.launch.py backend:=ekf                    # without cameras
 ros2 launch pilsbot_navigation localization.launch.py backend:=ekf start_heading:=90  # heading known
 ```
 
 The robot's pose in **`map`**: east-north at the site origin (x east, y
 north), with the UTM zone 32N scale (distances 4 cm per 100 m short), the
-same under every backend. One node publishes **`map` -> `odom`**; the
-controller keeps `odom` -> `base_footprint`. It needs
-`ros-humble-robot-localization` (with `ros-humble-geographic-msgs`), `/fix`
-(`sensor_msgs/NavSatFix` in `gps`), `/imu/data` (in `imu_link`) and `/odom`;
-in the simulation `pilsbot_simulation`'s relay publishes the first two.
+same under every backend. One node gives **`odom`** its parent: the EKF
+(`map` -> `odom`) or rtabmap (`rtabmap_map` -> `odom`, below the fixed
+`map` -> `rtabmap_map`); the controller keeps `odom` -> `base_footprint`.
+It needs `ros-humble-robot-localization` (with
+`ros-humble-geographic-msgs`), `/fix` (`sensor_msgs/NavSatFix` in `gps`)
+and `/odom`; `backend:=rtabmap` also `ros-humble-rtabmap-ros` and the
+cameras (as `mapping.launch.py`), `backend:=ekf` `/imu/data` (in
+`imu_link`). In the simulation `pilsbot_simulation`'s relay publishes
+`/fix` and `/imu/data`.
 
 | Argument | Values | |
 |---|---|---|
-| `backend` | `rtabmap` (default), `ekf` | `rtabmap` is not implemented yet (pilsbot/pilsbot_navigation#9) and stops the launch: pass `backend:=ekf` |
+| `backend` | `rtabmap` (default), `ekf` | `rtabmap`: rtabmap with GNSS priors; `ekf`: robot_localization, no cameras |
 | `use_sim_time` | `false` (default), `true` | `true` in the simulation and for bags |
 | `site` | default `bremen_marktplatz` | the site origin: a file in `config/sites/` by name, or a path |
 | `datum` | `site` (default), `first_fix` | `first_fix`: the site origin is the first GNSS fix; `site` is ignored |
-| `start_heading` | empty (default), degrees | the heading at the start, east-north (0 east, 90 north); empty: unknown |
+| `start_heading` | empty (default), degrees | `backend:=ekf` only: the heading at the start, east-north (0 east, 90 north); empty: unknown |
+| `publish_tf` | `true` (default), `false` | `backend:=ekf` only: `false` runs the EKF without `map` -> `odom`, beside another localisation |
+| `input`, `sync` | as `mapping.launch.py` | `backend:=rtabmap` only |
+| `delete_db_on_start` | `true` (default) | `backend:=rtabmap` only: a new map in every run; `false` stops the launch (see `gps:=true` above) |
+| `database_path` | default `~/.ros/rtabmap_localization.db` | `backend:=rtabmap` only: deleted at every start, so not `mapping.launch.py`'s map |
+
+`mapping.launch.py`'s `gps` and `map_frame` appear in `--show-args` too,
+but this launch file sets them (`gps:=true map_frame:=rtabmap_map`):
+under `backend:=rtabmap` giving either stops the launch.
+
+**Including it from another launch file:** Humble's
+`IncludeLaunchDescription` does not scope launch configurations. An
+including file's own arguments of the same names (`publish_tf`,
+`delete_db_on_start`, `site`, `gps`, `map_frame`, ...) reach this file as
+if given, and the `gps` and `map_frame` it sets reach the including file
+after it. Include it in a `GroupAction` (scoped by default) with its
+arguments given in the include, as the localisation test does.
+
+- **`backend:=rtabmap`:** `mapping.launch.py gps:=true
+  map_frame:=rtabmap_map` (see above): rtabmap maps the cameras' images on
+  the wheel odometry with the fixes as priors, in **`rtabmap_map`**,
+  east-north at its GNSS origin, and finds the heading from them (no heading
+  initialiser; `start_heading` stops the launch). Agreed after the M3 spike
+  (pilsbot/pilsbot_simulation#19), in this package's issue #9.
+- **`rtabmap_map_offset`** places `rtabmap_map` in `map`: **`map` ->
+  `rtabmap_map`** on `/tf_static`, a translation to `fromLL` of rtabmap's
+  GNSS origin, yaw 0 (both frames point east; they differ by 0.04 % in
+  scale, UTM against rtabmap's local tangent plane). rtabmap does not
+  publish its origin, so the node reads its graph (`get_map_data`): every
+  GNSS prior holds its fix's east-north from the origin, which gives the
+  origin; in a new database it is node 1's fix (rtabmap stores one while
+  the robot stands). The node publishes
+  the offset once rtabmap's fixes span **5 m** of odometry (before that the
+  GNSS does not fix rtabmap's heading: 16° off after 2 m, 8° after 4 m in
+  the spike), checks it every 10 s and moves it when the origin moves (a
+  new session, another datum). Until then `map` has no link to `odom`.
+- Spanning 5 m does not make rtabmap's heading right when its graph is
+  sparse (rtabmap starved of images, #7): `rtabmap_map` was once placed
+  after 18.3 m with rtabmap's heading about 105° off, and in other runs
+  rtabmap's track stayed 80–90° off until 15–25 m. Once the offset is
+  placed, the node compares **rtabmap's track with the fixes**: over the
+  last 10 m of odometry (at least 5 m), put into `rtabmap_map` with
+  rtabmap's current correction. It **warns** while the track is turned
+  more than **30°** against the fixes' track or lies more than **10 m**
+  from them on average; the offset stays. The sim's GNSS errors alone stay
+  within 21° and 8.2 m over 10 m (2000 runs). Holding the placement back
+  until the track agrees is left for #7.
+- The same node publishes the robot's pose in `map` (from tf, nominal
+  covariances) as **`/odometry/filtered`** for `navsat_transform`: it
+  computes its transform, and so answers `fromLL` and `toLL`, only after
+  one such message. Before the offset exists it gets one message without a
+  position (NaN), and publishes one `/gps/filtered` with NaN latitude and
+  longitude.
 
 - **`backend:=ekf`:** one robot_localization EKF in `map`
   (`ekf_filter_node`, 2D, 30 Hz) fuses `/odom`'s forward speed, lateral
@@ -156,20 +235,32 @@ in the simulation `pilsbot_simulation`'s relay publishes the first two.
   the URDF's frames: then every fix). Fused, those positions held the EKF
   near `map`'s origin for tens of seconds. The guard drops them, logs each
   drop, and passes the rest on.
-- **`navsat_transform`** (`navsat_transform_node`) converts the fixes into
-  `map` for the EKF and serves **`/fromLL`** and **`/toLL`**
+- **`navsat_transform`** (`navsat_transform_node`, the same configuration
+  under both backends) serves **`/fromLL`** and **`/toLL`**
   (`robot_localization/srv/FromLL`, `ToLL`) between latitude/longitude and
-  `map`; **`/gps/filtered`** is the EKF's position as a fix (Foxglove shows
-  it beside `/fix`). It needs one `/odometry/global` message before it
-  converts anything.
+  `map`; **`/gps/filtered`** is the estimated position as a fix (Foxglove
+  shows it beside `/fix`). Under `ekf` it converts the fixes into `map` for
+  the EKF. It needs one message of the robot's pose in `map`
+  (`/odometry/global` under `ekf`, `/odometry/filtered` under `rtabmap`)
+  before it converts anything.
 - **Sites:** `config/sites/<name>.yaml` holds `name`, `latitude` and
   `longitude` (WGS84 degrees). `bremen_marktplatz` (53.0758 N, 8.8072 E) is
   the default and the origin of every simulation world. `map`'s x axis is
   always east: a site has no yaw.
+- **Names:** the nodes read the sensors at the root (`/fix`, `/odom`,
+  `/imu/data`). Under `backend:=ekf` everything else they offer and use is
+  relative, so under `PushRosNamespace` the whole EKF localisation moves
+  into the namespace (the names above are those in the root namespace).
+  tf stays `/tf`: beside another localisation, `backend:=ekf
+  publish_tf:=false` runs the EKF without `map` -> `odom` (the localisation
+  test runs one so beside `rtabmap`, under `/ekf_reference`).
+  `backend:=rtabmap` runs in the root namespace only: rtabmap's nodes use
+  the absolute `/rtabmap/rgbd_image` and `/map`, and `rtabmap_map_offset`
+  calls `/rtabmap/rtabmap/get_map_data`.
 - **`datum:=first_fix`:** `first_fix_datum` hands `navsat_transform` the
   first fix with a position as the site origin (through `/datum`, yaw 0).
   `map` then differs from run to run by the GNSS error of that fix, metres.
-- **Heading:** without `start_heading`, the filter starts at heading 0 and
+- **Heading (`ekf`):** without `start_heading`, the filter starts at heading 0 and
   does not know it. The **heading initialiser** (`heading_initialiser`)
   pairs each fix (converted with `/fromLL`) with where odometry put the
   antenna at the fix's stamp, one pair per place (standing leaves one, the
@@ -180,11 +271,19 @@ in the simulation `pilsbot_simulation`'s relay publishes the first two.
   position may be far off (from 180° off, the EKF alone may not converge).
   `start_heading` sets the EKF's start heading with (5°)² instead and
   skips the initialiser.
-- **Accuracy** (sim, M8-like GNSS errors): heading within 10° and position
-  within 6 m from 25 m driven on, with `start_heading` from the start. The
-  position error is mostly the GNSS receiver's slowly drifting error (about
-  2 m per axis); sidewalk-level precision needs rtabmap's map or the local
-  costmap.
+- **Accuracy** (sim, M8-like GNSS errors): heading within 10° and
+  position within 6 m from 25 m driven on (`ekf`) or 20 m (`rtabmap`),
+  with `start_heading` from the start (the localisation test's
+  tolerances). Measured worst (`sensor_seed` 0, unknown start heading
+  0°/90°/180°/−90°, 2026-12-01): `rtabmap` from 20 m 3.8/1.9/3.8/2.0 m
+  and 4.5°/1.6°/5.3°/1.4°, `ekf` from 25 m 3.2/2.6/3.3/2.6 m and
+  3.9°/2.4°/4.1°/2.5°. Before 20 m rtabmap's heading can still be far
+  off: 15° until 18 m once, 30° when its map frame was placed after
+  10 m. Run side by side on the same data, the two backends were
+  0.3–1.4 m apart on average (1.8 m at most) and up to 8.5° in heading
+  from 25 m on. The position error is mostly the GNSS receiver's slowly
+  drifting error (about 2 m per axis), which both follow; sidewalk-level
+  precision needs rtabmap's map or the local costmap.
 
 ## Bag replay: `replay.launch.py`
 
@@ -365,17 +464,29 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   `test/test_mapping_launch.py`, `test/test_localization_launch.py`: what
   the launch files start for each argument (no ROS graph, fast).
 - `test/test_track_heading.py`: the heading initialiser's fit and odometry
-  track (no ROS). `test/test_localization_nodes.py`: the heading
-  initialiser, `first_fix_datum` and `gnss_odometry_guard` as nodes in the
-  test process, each in its own namespace, against fake `navsat_transform`
-  services and topics.
+  track (no ROS). `test/test_track_agreement.py`: rtabmap's track against
+  the fixes, and the sim's GNSS errors against `rtabmap_map_offset`'s
+  limits (no ROS). `test/test_rtabmap_origin.py`: rtabmap's GNSS origin
+  from the priors in its graph (no ROS graph; `test/rtabmap_graph.py` builds
+  the graphs, `test/wgs84.py` is the tests' own WGS84 conversion).
+  `test/test_localization_nodes.py`: the heading initialiser,
+  `first_fix_datum`, `gnss_odometry_guard` and `rtabmap_map_offset` as nodes
+  in the test process, each in its own namespace, against fake
+  `navsat_transform` (and rtabmap) services and topics.
+  `test/test_spinning.py`: the nodes end with exit code 0 when stopped,
+  also when rclpy's `take_message` fails during the shutdown.
+  `test/test_localization_scenarios.py`: the localisation test's scenarios
+  (each backend starts unknown at 0°, 90° and 180°, routes long enough,
+  turns gentle).
 - `test/test_bag_replay.py`: what the bag replay plays and which of a bag's
   transforms it drops (no ROS), and the contract with pilsbot_bringup's
   `recording.yaml` (its `localization` group is never played, its
   `commands` group never under its names).
   `test/test_replay_launch.py`: what `replay.launch.py` starts for bags
   written in the test (with and without the IMU, the commands or
-  `/joint_states`, missing `/fix`, ...; covariances, warnings, ports).
+  `/joint_states`, missing `/fix`, ...; covariances, warnings, ports), the
+  `ekf` localisation it includes, and that the player plays nothing either
+  backend publishes.
   `test/test_bag_tf_filter_node.py`: `bag_tf_filter` as a node in the test
   process. `test/test_bag_covariances.py`: the replay's covariances (the
   controller's today, the epe of `nmea_navsat_driver`'s defaults and of
@@ -409,18 +520,33 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   `map` a child. Its grid must mark the target's face and leave the floor in
   front of it free. It also skips itself without rtabmap.
 - `test/test_localization.launch.py` (label `gazebo`): the **localisation
-  test**, once per scenario. `sim.launch.py` in `citysim_block` without
-  cameras and with a fixed `sensor_seed`, the ground truth bridged from
-  Gazebo, and `localization.launch.py backend:=ekf`. The robot drives
-  straight (turns may run away, pilsbot/pilsbot_simulation#22): heading
-  west (180°; the filter assumes 0) for 40 m, heading south (−90°) for 32 m,
-  and heading north with `start_heading:=90` for 32 m. The estimate must stay within 10°
-  and 6 m of the ground truth from 25 m driven on (with `start_heading` from
-  the start), the initialiser must reset the EKF exactly once (never with
-  `start_heading`), `fromLL` must put points 100 m east and north of the
-  origin within 0.1 m, `toLL` then `fromLL` must return within 1 mm, and
-  only the EKF may give `odom` a parent. It also skips itself without
-  `robot_localization` or `citysim`.
+  test**, once per backend and scenario (`test/localization_scenarios.py`,
+  one list for both backends). `sim.launch.py` in `citysim_block` with a
+  fixed `sensor_seed` (with the cameras for `rtabmap`, on a new database
+  per run; without for `ekf`), the ground truth bridged from Gazebo, and
+  `localization.launch.py`. The robot drives straight (turns may run away,
+  pilsbot/pilsbot_simulation#22) with an unknown start heading: east (0°)
+  for 40 m, north (90°) for 32 m, west (180°; the EKF assumes 0) for 40 m,
+  south (−90°) for 32 m; and, `ekf` only, north with `start_heading:=90`.
+  The estimate must stay within 10° and 6 m of the ground truth from 25 m
+  driven on under `ekf` and from 20 m under `rtabmap` (with `start_heading`
+  from the start), there must be one from there on, and so must
+  `/gps/filtered` stay within 6 m; the initialiser must reset the EKF
+  exactly once (never with `start_heading`, never under `rtabmap`),
+  `fromLL` must put points 100 m east and north of the origin within
+  0.1 m, `toLL` then `fromLL` must return within 1 mm, and one node may
+  give `odom` a parent (the EKF, or rtabmap below `rtabmap_map_offset`'s
+  static `map` -> `rtabmap_map`). Under `rtabmap`, `map` -> `rtabmap_map`
+  must appear only after 5 m, at `fromLL` of node 1's fix within 1 cm, and
+  the `ekf` backend runs beside rtabmap as a reference (under
+  `/ekf_reference`, `publish_tf:=false`, on the same sensor data): from
+  25 m on (and after its reset) the two must agree within 3 m and 12°.
+  After the shutdown this package's nodes must have exited with 0. About a
+  minute per `ekf` run and 3 per `rtabmap` run, some 18 minutes in all;
+  `PILSBOT_LOCALIZATION_BACKENDS=ekf` or
+  `PILSBOT_LOCALIZATION_SCENARIOS=unknown_heading_90` (comma-separated)
+  run a part. It also skips itself without `robot_localization`, rtabmap
+  or `citysim`.
 - `test/test_replay.launch.py` (no Gazebo): the **replay test**, once per
   scenario. `replay.launch.py` on `test/data/replay_citysim_block`, a drive
   recorded in `citysim_block` with every topic of `recording.yaml` while the

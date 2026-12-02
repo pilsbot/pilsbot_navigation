@@ -25,13 +25,13 @@ import math
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from nav_msgs.msg import Odometry
 import rclpy
-from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.time import Time
 from robot_localization.srv import FromLL
 from sensor_msgs.msg import NavSatFix, NavSatStatus
 import tf2_ros
 
+from pilsbot_navigation.spinning import spin_until_shutdown
 from pilsbot_navigation.track_heading import antenna_position, OdometryTrack, TrackHeading
 
 
@@ -159,11 +159,4 @@ class HeadingInitialiser(Node):
 
 def main():
     rclpy.init()
-    node = HeadingInitialiser()
-    try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.try_shutdown()
+    spin_until_shutdown(HeadingInitialiser())

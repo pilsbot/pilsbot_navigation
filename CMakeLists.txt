@@ -18,11 +18,15 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_mapping_launch test/test_mapping_launch.py)
   ament_add_pytest_test(test_localization_launch test/test_localization_launch.py)
   ament_add_pytest_test(test_track_heading test/test_track_heading.py)
-  # The heading initialiser and first_fix_datum as ROS nodes in the test
-  # process, each in its own namespace, against fake navsat_transform
-  # services.
+  ament_add_pytest_test(test_rtabmap_origin test/test_rtabmap_origin.py)
+  ament_add_pytest_test(test_track_agreement test/test_track_agreement.py)
+  ament_add_pytest_test(test_localization_scenarios test/test_localization_scenarios.py)
+  ament_add_pytest_test(test_spinning test/test_spinning.py)
+  # The heading initialiser, first_fix_datum, gnss_odometry_guard and
+  # rtabmap_map_offset as ROS nodes in the test process, each in its own
+  # namespace, against fake navsat_transform (and rtabmap) services.
   ament_add_pytest_test(test_localization_nodes test/test_localization_nodes.py
-    TIMEOUT 120)
+    TIMEOUT 180)
   # The bag replay: which topics and transforms it plays (no ROS graph),
   # replay.launch.py expanded for bags written in the test, bag_tf_filter
   # as a node in the test process, and the covariances it replays with
@@ -59,11 +63,15 @@ if(BUILD_TESTING)
     RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
     TIMEOUT 2000
     LABELS "launch_test;gazebo")
-  # Three scenarios of about 50 to 60 s of sim time each in citysim_block
-  # without cameras, plus starting and stopping the sim three times.
+  # Per backend and scenario (test/localization_scenarios.py) about 50 to 60
+  # s of sim time in citysim_block, plus starting and stopping the sim: five
+  # ekf runs without cameras (about 1 min each), four rtabmap runs with the
+  # cameras and the reference EKF (about 3 min each): 1048 s in all on the
+  # development machine (2026-12-01), 1323 s while it was busy with other
+  # builds and tests. The timeout leaves more than twice that.
   add_launch_test(test/test_localization.launch.py
     RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
-    TIMEOUT 1800
+    TIMEOUT 3000
     LABELS "launch_test;gazebo")
   # The replay test: replay.launch.py on the bag in test/data (recorded in
   # the sim), as a Kohlfahrt log from the Humble robot, as a converted
@@ -87,14 +95,15 @@ install(DIRECTORY launch config
 )
 
 # localization.launch.py's own nodes: the heading initialiser,
-# first_fix_datum and the GNSS guard; replay.launch.py's bag_tf_filter and
-# bag_covariances (Python package pilsbot_navigation, scripts as
-# executables).
+# first_fix_datum, the GNSS guard and rtabmap_map_offset; replay.launch.py's
+# bag_tf_filter and bag_covariances (Python package pilsbot_navigation,
+# scripts as executables).
 ament_python_install_package(${PROJECT_NAME})
 install(PROGRAMS
   scripts/heading_initialiser.py
   scripts/first_fix_datum.py
   scripts/gnss_odometry_guard.py
+  scripts/rtabmap_map_offset.py
   scripts/bag_tf_filter.py
   scripts/bag_covariances.py
   DESTINATION lib/${PROJECT_NAME}

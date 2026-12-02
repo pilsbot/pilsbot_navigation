@@ -23,7 +23,8 @@ ekf_filter_node:
     history_length: 2.0
 
     # map -> odom: the controller keeps odom -> base_footprint (spec). This
-    # EKF is the only publisher of map -> odom.
+    # EKF is the only publisher of map -> odom (localization.launch.py's
+    # publish_tf:=false turns it off, for an EKF beside another localisation).
     map_frame: map
     odom_frame: odom
     base_link_frame: base_footprint
@@ -64,7 +65,7 @@ ekf_filter_node:
     imu0_queue_size: 50  # spike, see odom0_queue_size
 
     # GNSS positions in map from navsat_transform_node: x and y.
-    odom1: /odometry/gps
+    odom1: odometry/gps  # relative: gnss_odometry_guard's, in the launch's namespace
     odom1_config: [true,  true,  false,
                    false, false, false,
                    false, false, false,
