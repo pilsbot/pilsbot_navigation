@@ -265,12 +265,15 @@ def over_stretch(timed, start, end):
     return [value for stamp, value in timed if start <= stamp <= end]
 
 
-# The checked stretch must be covered (coverage): /gps/filtered (navsat_transform,
+# The checked stretch must be covered, its edges included (coverage; review
+# of PR #18: /gps/filtered was compared only over the last ~14 s, where
+# ground truth's history still reached). /gps/filtered (navsat_transform,
 # 30 Hz) without a gap over FILTERED_MAX_GAP and at FILTERED_MIN_RATE at
-# least, /fix (the relay, 1 Hz) without a gap over FIX_MAX_GAP (s of sim time).
-FILTERED_MAX_GAP = 0.0
-FILTERED_MIN_RATE = 0.0
-FIX_MAX_GAP = 0.0
+# least; /fix (the relay, 1 Hz) without a gap over FIX_MAX_GAP (s of sim
+# time), so that the GNSS-level limit comes from the whole stretch.
+FILTERED_MAX_GAP = 0.5
+FILTERED_MIN_RATE = 15.0
+FIX_MAX_GAP = 2.0
 
 
 Coverage = namedtuple('Coverage', 'count rate largest_gap')
@@ -283,7 +286,12 @@ def coverage(stamps, start, end):
     count and rate (per s) of the stamps within it, and the largest gap
     without one, from start to the first and from the last to end included.
     """
-    return Coverage(0, 0.0, 0.0)  # not implemented yet
+    within = sorted(stamp for stamp in stamps if start <= stamp <= end)
+    edges = [start] + within + [end]
+    largest_gap = max(later - earlier for earlier, later in zip(edges, edges[1:]))
+    duration = end - start
+    rate = len(within) / duration if duration > 0.0 else 0.0
+    return Coverage(len(within), rate, largest_gap)
 
 
 def check_from(backend, name):
