@@ -140,6 +140,8 @@ FUSED_AFTER = 0.1
 # longer than this (s of sim time) until pilsbot/pilsbot_navigation#21
 # decides what map shows before the first GNSS position.
 UNFUSED_WINDOW = 2.0
+# The relay's /fix period (s of sim time; pilsbot_simulation, 1 Hz).
+FIX_PERIOD = 1.0
 # A message is matched with ground truth once it is this old (s of sim time),
 # so that ground truth at its stamp has arrived; then it is still in
 # GroundTruth's history (1000 poses, about 10 s).
@@ -855,11 +857,16 @@ class TestLocalization(unittest.TestCase):
         """Return the (latitude, longitude) map's origin must be at."""
         if datum(scenario) == 'site':
             return ORIGIN
-        # The first fix the test received. If its subscription matched the
-        # relay only after the relay's first fix, this is a later one and
-        # test_2 fails on the 1 cm: the log below tells that race apart.
+        # The first fix the test received, which must be the relay's first:
+        # stamped within the relay's period (1 Hz) of the sim's start, so
+        # none came before it. Had the test's subscription matched the relay
+        # only later, it would compare with a later fix than the datum's.
         first = next((fix for fix in self.fixes if has_position(fix)), None)
         self.assertIsNotNone(first, 'no /fix with a position')
+        self.assertLess(stamp_seconds(self.fixes[0].header.stamp), FIX_PERIOD,
+                        f'the test\'s first /fix is stamped '
+                        f'{stamp_seconds(self.fixes[0].header.stamp):.2f} s: it may have missed '
+                        f'the relay\'s first, the datum')
         seen = self.fix_publisher_seen
         self.node.get_logger().info(
             f'{scenario}: the test saw /fix\'s publisher at '
