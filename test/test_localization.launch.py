@@ -45,7 +45,10 @@
 # trips within 1 mm, /gps/filtered on the robot, and one publisher gives odom
 # its parent: the EKF (map -> odom), or rtabmap (rtabmap_map -> odom) below
 # rtabmap_map_offset's static map -> rtabmap_map, which is fromLL of
-# rtabmap's node 1's fix and appears only once rtabmap's fixes span 5 m.
+# rtabmap's GNSS origin and appears only once rtabmap's fixes span 5 m.
+# rtabmap gets /fix only once the robot has moved (gnss_motion_gate): every
+# fix in its graph, the origin included, is from the drive, none from the
+# standing before it.
 #
 # After the shutdown, the package's own nodes must have exited with 0.
 #
@@ -89,6 +92,8 @@ import tf2_ros
 from tf2_msgs.msg import TFMessage
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from pilsbot_navigation.rtabmap_origin import gnss_origin, has_fix  # noqa: E402, I100
 from localization_scenarios import AGREEMENT_FROM, AGREEMENT_HEADING, AGREEMENT_POSITION, \
     AGREEMENT_SPAN, check_from, checked_while_standing, datum, free_area_margin, \
     FROM_LL_TOLERANCE, HEADING_TOLERANCE, MIN_TRACK, phase_speed, POSITION_TOLERANCE, \
@@ -124,7 +129,7 @@ EKF_GNSS = '/odometry/gps'
 FUSED_AFTER = 0.1
 # The package's own nodes (scripts/), whose exit codes are checked.
 OWN_NODES = ['rtabmap_map_offset.py', 'heading_initialiser.py', 'gnss_odometry_guard.py',
-             'first_fix_datum.py']
+             'first_fix_datum.py', 'gnss_motion_gate.py']
 # The map frames and what publishes them, per backend.
 MAP_LINKS = {
     'ekf': {'/tf': {('map', 'odom')}, '/tf_static': set()},
@@ -258,6 +263,7 @@ class TestLocalization(unittest.TestCase):
         cls.last_odom_position = None
         cls.set_poses = []
         cls.fixes = []
+        cls.fixes_driven = []  # m of odometry when each fix arrived
         cls.robot_in_map = {topic: 0 for topic in set(ROBOT_IN_MAP.values())}
         # Sim time at which the test received the EKF's first GNSS position.
         cls.first_gnss = None
@@ -342,6 +348,7 @@ class TestLocalization(unittest.TestCase):
     @classmethod
     def on_fix(cls, fix):
         cls.fixes.append(fix)
+        cls.fixes_driven.append(cls.driven)
         cls.unmatched_fixes.append((cls.driven, cls.standing, fix))
 
     @classmethod
@@ -845,8 +852,8 @@ class TestLocalization(unittest.TestCase):
         self.assertTrue(self.static_offsets, 'no map -> rtabmap_map')
         topics = {topic for topic, _, _ in self.static_offsets}
         self.assertEqual(topics, {'/tf_static'})
-        # Placed once rtabmap's fixes span min_track (node 1's fix is taken
-        # while the robot stands), not before: no estimate while standing.
+        # Placed once rtabmap's fixes span min_track (it gets fixes only once
+        # the robot has moved), not before: no estimate while standing.
         placed_at = self.first_seen[('/tf_static', 'map', 'rtabmap_map')]
         self.assertGreaterEqual(placed_at, MIN_TRACK - 0.1,
                                 f'map -> rtabmap_map after {placed_at:.1f} m')
@@ -854,35 +861,54 @@ class TestLocalization(unittest.TestCase):
         self.assertTrue(standing, 'no sample while standing')
         self.assertEqual([s.stamp for s in standing if s.estimate is not None], [],
                          'an estimate in map while the robot stood')
-        # fromLL of node 1's fix (agreed after the spike), yaw 0: asked here
-        # of rtabmap and navsat_transform directly.
+        # fromLL of rtabmap's GNSS origin (agreed after the spike), yaw 0:
+        # asked here of rtabmap and navsat_transform directly. rtabmap gets
+        # /fix only once the robot has moved (gnss_motion_gate,
+        # pilsbot/pilsbot_navigation#19), so every fix in its graph, the
+        # origin's included, is from the drive: node 1, made while the
+        # robot stood, has none (or, made after the drive started, one from
+        # the drive). The origin follows from the priors (rtabmap_origin.py).
         request = GetMap.Request()
         request.global_map = True
         request.optimized = False
         request.graph_only = True
-        nodes = {node.id: node for node in self.call(self.map_data, request).data.nodes}
+        data = self.call(self.map_data, request).data
+        nodes = {node.id: node for node in data.nodes}
         self.assertIn(1, nodes)
-        fix = nodes[1].data.gps
-        self.assertGreater(fix.stamp, 0.0, 'node 1 has no fix')
-        expected = self.from_ll_call(fix.latitude, fix.longitude)
+        stamps = sorted(node.data.gps.stamp for node in nodes.values() if has_fix(node))
+        self.assertTrue(stamps, 'no node has a fix')
+        origin = gnss_origin(data)
+        self.assertIsNotNone(origin, 'no GNSS prior in rtabmap\'s graph')
+        # The origin is a fix on /fix (within origin_of's millimetres),
+        # received after the robot started to drive.
+        received = [(driven, fix) for driven, fix in zip(self.fixes_driven, self.fixes)
+                    if has_position(fix) and math.hypot(*lat_lon_to_enu(
+                        (origin.latitude, origin.longitude), fix.latitude, fix.longitude)) <
+                    0.01]
+        node_1 = (f'node 1 has a fix taken at {nodes[1].data.gps.stamp:.1f} s'
+                  if has_fix(nodes[1]) else 'node 1 has no fix')
+        origin_fix = (f'the fix taken at {stamp_seconds(received[0][1].header.stamp):.1f} s, '
+                      f'received at {received[0][0]:.2f} m driven' if received else
+                      'no fix on /fix')
+        self.node.get_logger().info(
+            f'{scenario}: {node_1}; the robot started to drive at {self.drive_start:.1f} s; '
+            f'{len(stamps)} nodes with a fix, the first taken at {stamps[0]:.1f} s '
+            f'({stamps[0] - self.drive_start:+.1f} s); rtabmap\'s GNSS origin is {origin_fix} '
+            f'(found from node {origin.node_id}\'s prior)')
+        self.assertGreaterEqual(stamps[0], self.drive_start,
+                                'rtabmap has a fix from before the robot started to drive')
+        self.assertTrue(received, 'rtabmap\'s GNSS origin is no fix on /fix')
+        self.assertGreaterEqual(stamp_seconds(received[0][1].header.stamp), self.drive_start)
+        expected = self.from_ll_call(origin.latitude, origin.longitude)
         offset = self.static_offsets[-1][2]
         self.node.get_logger().info(
             f'{scenario}: map -> rtabmap_map ({offset.translation.x:.3f}, '
-            f'{offset.translation.y:.3f}) after {placed_at:.1f} m; fromLL of node 1\'s fix '
-            f'({expected[0]:.3f}, {expected[1]:.3f}), taken at {fix.stamp:.1f} s, '
-            f'{self.drive_start - fix.stamp:.1f} s before the robot started to drive')
+            f'{offset.translation.y:.3f}) after {placed_at:.1f} m; fromLL of rtabmap\'s GNSS '
+            f'origin ({expected[0]:.3f}, {expected[1]:.3f})')
         self.assertLess(math.hypot(offset.translation.x - expected[0],
                                    offset.translation.y - expected[1]), 0.01)
         self.assertEqual((offset.rotation.x, offset.rotation.y, offset.rotation.z,
                           offset.rotation.w), (0.0, 0.0, 0.0, 1.0))
-        # The spawn point's antenna (in map), within the GNSS error.
-        spawn = SCENARIOS[scenario]['spawn']
-        yaw = float(spawn['yaw'])
-        antenna = in_map((float(spawn['x']) + ANTENNA_AHEAD * math.cos(yaw),
-                          float(spawn['y']) + ANTENNA_AHEAD * math.sin(yaw), yaw),
-                         self.map_origin)
-        self.assertLess(math.hypot(expected[0] - antenna[0], expected[1] - antenna[1]),
-                        POSITION_TOLERANCE)
 
     def test_8_rtabmap_and_the_ekf_beside_it_agree(self, backend, scenario):
         if backend != 'rtabmap':

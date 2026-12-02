@@ -22,8 +22,9 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_track_agreement test/test_track_agreement.py)
   ament_add_pytest_test(test_localization_scenarios test/test_localization_scenarios.py)
   ament_add_pytest_test(test_spinning test/test_spinning.py)
-  # The heading initialiser, first_fix_datum, gnss_odometry_guard and
-  # rtabmap_map_offset as ROS nodes in the test process, each in its own
+  ament_add_pytest_test(test_gnss_motion_gate test/test_gnss_motion_gate.py)
+  # The heading initialiser, first_fix_datum, gnss_odometry_guard,
+  # gnss_motion_gate and rtabmap_map_offset as ROS nodes in the test process, each in its own
   # namespace, against fake navsat_transform (and rtabmap) services.
   ament_add_pytest_test(test_localization_nodes test/test_localization_nodes.py
     TIMEOUT 180)
