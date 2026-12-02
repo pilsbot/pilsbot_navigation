@@ -14,8 +14,12 @@ node's fix in the database:
   (delete_db_on_start:=false; Memory::clear() resets it): each session's
   priors are relative to its own origin. mapping.launch.py therefore warns
   about gps:=true with a continued database (multi-session mapping with
-  GNSS is respecified later, pilsbot/pilsbot_navigation#16); when one is
-  continued, the newest session's origin is the one rtabmap uses now.
+  GNSS is respecified later, pilsbot/pilsbot_vscode_ws#41, section Later);
+  when one is continued, the newest session's origin is the one rtabmap
+  uses now. rtabmap (0.23.13, Memory::loadDataFromDb -> loadLastNodes)
+  loads the previous session's last nodes into working memory, though, so
+  until the new session has nodes the graph's newest node, and with it the
+  origin found here, is the previous session's.
 - The node that set it may be gone: while the robot stands, rtabmap drops
   each new node (RGBD/LinearUpdate). If node 1 had no fix, the first node
   with one usually is such a node.

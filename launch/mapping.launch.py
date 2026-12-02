@@ -23,7 +23,7 @@ not at the start pose. Use gps:=true with delete_db_on_start:=true: rtabmap
 whose earlier sessions' priors are relative to their own origins. With
 delete_db_on_start:=false the launch logs a warning and continues the
 database all the same; multi-session mapping with GNSS is respecified
-later (pilsbot/pilsbot_navigation#16). map_frame names rtabmap's map
+later (pilsbot/pilsbot_vscode_ws#41, section Later). map_frame names rtabmap's map
 frame: localization.launch.py backend:=rtabmap renames it rtabmap_map and
 places it in the site's map.
 """
@@ -182,10 +182,16 @@ def gnss_database_warning(gps, delete_db_on_start, map_frame):
     # closure joins the sessions, the optimiser fits priors that disagree
     # by the distance between the origins (metres, even from the same
     # parking spot). Allowed with this warning until multi-session mapping
-    # with GNSS is respecified (pilsbot/pilsbot_navigation#16).
+    # with GNSS is respecified (pilsbot/pilsbot_vscode_ws#41, section Later).
     if map_frame == 'rtabmap_map':
+        # rtabmap 0.23.13 loads the previous session's last nodes into
+        # working memory (Memory::loadDataFromDb -> loadLastNodes), so its
+        # graph (get_map_data) is the previous session's until the new one
+        # has nodes; rtabmap_map_offset publishes nothing for the new
+        # session until its fixes span min_track.
         frame = ('rtabmap_map_offset places rtabmap_map at the newest session\'s GNSS origin '
-                 'in map')
+                 'in map; until the new session\'s fixes span min_track (5 m), rtabmap_map '
+                 'may sit at the previous session\'s origin')
     else:
         frame = f'rtabmap\'s map frame ({map_frame}) is east-north at the newest session\'s ' \
                 'GNSS origin'
@@ -195,7 +201,8 @@ def gnss_database_warning(gps, delete_db_on_start, map_frame):
         'relative to their own origins. Once a loop closure joins the sessions, the optimiser '
         'fits priors that disagree by the distance between the origins. '
         f'{frame}. Multi-session mapping with GNSS is respecified later '
-        '(pilsbot/pilsbot_navigation#16); for a consistent map pass delete_db_on_start:=true.')
+        '(pilsbot/pilsbot_vscode_ws#41, section Later); for a consistent map pass '
+        'delete_db_on_start:=true.')
 
 
 def launch_setup(context):

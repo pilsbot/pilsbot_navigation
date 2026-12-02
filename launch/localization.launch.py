@@ -30,7 +30,9 @@ not mapping.launch.py's map: it takes a new GNSS origin in every run, and a
 continued database's earlier priors are relative to their own origins.
 delete_db_on_start:=false continues the database all the same, with one
 warning (mapping.launch.py logs it); multi-session mapping with GNSS is
-respecified later (pilsbot/pilsbot_navigation#16).
+respecified later (pilsbot/pilsbot_vscode_ws#41, section Later).
+Until the new session's fixes span min_track, rtabmap_map_offset may then
+place rtabmap_map at the previous session's origin.
 mapping.launch.py's arguments input, sync and database_path pass through;
 gps and map_frame are this file's (backend:=rtabmap refuses them).
 
@@ -315,8 +317,8 @@ def check_arguments(context, backend, heading):
             'publish_tf:=false is for backend:=ekf: rtabmap_map -> odom is rtabmap\'s, and '
             'nothing else would give odom its parent.')
     # delete_db_on_start:=false is allowed until multi-session mapping with
-    # GNSS is respecified (pilsbot/pilsbot_navigation#16): mapping.launch.py,
-    # included with gps:=true, logs the one warning.
+    # GNSS is respecified (pilsbot/pilsbot_vscode_ws#41, section Later):
+    # mapping.launch.py, included with gps:=true, logs the one warning.
 
 
 def launch_setup(context):

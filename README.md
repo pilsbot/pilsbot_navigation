@@ -128,9 +128,10 @@ controller's `odom` -> `base_footprint` the frames are `map` -> `odom` ->
   even from the same parking spot). So **use `gps:=true` with
   `delete_db_on_start:=true`**. With a continued database the launch logs
   **one warning** with this consequence and continues it all the same;
-  the map frame is then at the newest session's origin. Multi-session
-  mapping with GNSS (and localising with GNSS in an earlier map) is
-  respecified later (#16). `Rtabmap/LoopGPS` (on) looks for loop closures
+  the map frame is then at the newest session's origin (but see
+  `rtabmap_map_offset` below). Multi-session mapping with GNSS (and
+  localising with GNSS in an earlier map) is respecified later
+  (pilsbot/pilsbot_vscode_ws#41, section Later). `Rtabmap/LoopGPS` (on) looks for loop closures
   only near the current fix. rtabmap puts `base_footprint` at the fix: it
   ignores the antenna's offset (0.30 m ahead, URDF placeholder).
 
@@ -203,6 +204,13 @@ arguments given in the include, as the localisation test does.
   GNSS does not fix rtabmap's heading: 16° off after 2 m, 8° after 4 m in
   the spike), checks it every 10 s and moves it when the origin moves (a
   new session, another datum). Until then `map` has no link to `odom`.
+  With a continued database (`delete_db_on_start:=false`, one warning),
+  until the new session's fixes span 5 m, `rtabmap_map` may sit at the
+  previous session's origin: rtabmap loads that session's last nodes, so
+  its graph is the previous session's at first, and the node publishes
+  that origin if those fixes span 5 m; `map` -> `rtabmap_map`,
+  `/gps/filtered` and the pose in `map` are then off by the distance
+  between the two origins.
 - Spanning 5 m does not make rtabmap's heading right when its graph is
   sparse (rtabmap starved of images, #7): `rtabmap_map` was once placed
   after 18.3 m with rtabmap's heading about 105° off, and in other runs
