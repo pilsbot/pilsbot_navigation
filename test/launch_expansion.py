@@ -1,9 +1,12 @@
 # Expands a launch file's description without starting anything, for the
 # fast launch file tests (test_*_launch.py).
+import contextlib
 import importlib.util
+import logging
 
 from launch import LaunchContext
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+import launch.logging
 from launch.utilities import normalize_to_list_of_substitutions, perform_substitutions
 from launch_ros.utilities import evaluate_parameters
 
@@ -66,3 +69,32 @@ def merged_parameters(context, parameters):
     # launch_ros makes lists tuples; the YAML they come from has lists.
     return {name: list(value) if isinstance(value, tuple) else value
             for name, value in merged.items()}
+
+
+@contextlib.contextmanager
+def launch_log(log_dir):
+    """
+    Collect what launch files log through launch.logging during an expansion.
+
+    Yields the list of logging records, which `ros2 launch` would print on
+    the screen. launch.logging's log file goes to log_dir (an existing
+    directory), not ~/.ros/log. launch.logging is reset before and after.
+    """
+    records = []
+
+    class Collect(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    launch.logging.reset()
+    launch.logging.launch_config.log_dir = str(log_dir)
+    launch.logging.launch_config.screen_handler = Collect()
+    try:
+        yield records
+    finally:
+        launch.logging.reset()
+
+
+def warnings_in(records):
+    """The messages of the records at warning level or above."""
+    return [record.getMessage() for record in records if record.levelno >= logging.WARNING]

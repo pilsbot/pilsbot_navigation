@@ -11,8 +11,8 @@ import pytest
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from launch_expansion import evaluate, expand as expand_launch_file, \
-    merged_parameters  # noqa: E402, I100
+from launch_expansion import evaluate, expand as expand_launch_file, launch_log, \
+    merged_parameters, warnings_in  # noqa: E402, I100
 
 PACKAGE = Path(__file__).resolve().parents[1]
 LAUNCH_FILE = PACKAGE / 'launch' / 'localization.launch.py'
@@ -504,11 +504,15 @@ def test_mapping_launch_arguments_reach_rtabmap(arguments, check):
     assert check(rtabmap_nodes(**arguments))
 
 
-def test_rtabmap_starts_a_new_database_by_default():
+def test_rtabmap_starts_a_new_database_by_default(tmp_path):
     # rtabmap 0.23 takes a new GNSS origin in every run, and a continued
-    # database's earlier priors are relative to the old one
-    # (test_mapping_launch.py, test_gps_refuses_to_continue_a_database).
-    assert '-d' in rtabmap_nodes()[RTABMAP].arguments
+    # database's earlier priors are relative to their own origins
+    # (test_mapping_launch.py, test_gps_continues_a_database_with_one_warning).
+    with launch_log(tmp_path) as records:
+        started = rtabmap_nodes()
+
+    assert '-d' in started[RTABMAP].arguments
+    assert warnings_in(records) == []
 
 
 def test_rtabmap_maps_into_its_own_database_by_default():
@@ -517,11 +521,27 @@ def test_rtabmap_maps_into_its_own_database_by_default():
         '~/.ros/rtabmap_localization.db'
 
 
-def test_rtabmap_refuses_to_continue_a_database():
-    # Before anything starts (mapping.launch.py would refuse it only after
-    # navsat_transform and the offset node have started).
-    with pytest.raises(RuntimeError, match=r'delete_db_on_start.*GNSS origin'):
-        expand(backend='rtabmap', delete_db_on_start='false')
+def test_rtabmap_continues_a_database_with_one_warning(tmp_path):
+    # Allowed until multi-session mapping with GNSS is respecified
+    # (pilsbot/pilsbot_navigation#16). mapping.launch.py, included with
+    # gps:=true, logs the warning; this file adds none of its own.
+    with launch_log(tmp_path) as records:
+        started = rtabmap_nodes(delete_db_on_start='false')
+
+    assert '-d' not in started[RTABMAP].arguments
+    assert {NAVSAT, OFFSET, RTABMAP} <= set(started)
+    [warning] = warnings_in(records)
+    for consequence in ['delete_db_on_start:=false', 'new GNSS origin in every run',
+                        'distance between the origins', 'rtabmap_map_offset places rtabmap_map',
+                        'newest session', 'respecified later']:
+        assert consequence in warning
+
+
+def test_the_ekf_backend_does_not_warn_about_delete_db_on_start(tmp_path):
+    with launch_log(tmp_path) as records:
+        nodes(backend='ekf', delete_db_on_start='false')
+
+    assert warnings_in(records) == []
 
 
 MAPPING_ARGUMENTS = [('gps', 'true'), ('gps', 'false'), ('map_frame', 'map'),

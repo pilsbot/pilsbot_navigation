@@ -7,8 +7,8 @@ from launch_ros.actions import Node
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from launch_expansion import evaluate, expand as expand_launch_file, \
-    merged_parameters  # noqa: E402, I100
+from launch_expansion import evaluate, expand as expand_launch_file, launch_log, \
+    merged_parameters, warnings_in  # noqa: E402, I100
 
 PACKAGE = Path(__file__).resolve().parents[1]
 LAUNCH_FILE = PACKAGE / 'launch' / 'mapping.launch.py'
@@ -235,16 +235,38 @@ def test_database_path_sets_the_database_file():
 
 
 @pytest.mark.parametrize('arguments', [{}, {'delete_db_on_start': 'false'}])
-def test_gps_refuses_to_continue_a_database(arguments):
+def test_gps_continues_a_database_with_one_warning(tmp_path, arguments):
     # rtabmap 0.23 takes a new GNSS origin in every run: Memory::clear()
     # resets Memory::_gpsOrigin, and Memory::createSignature() sets it from
     # the first fix it stores (rtabmap 0.23.14, corelib/src/Memory.cpp). A
     # continued database keeps the earlier sessions' priors, relative to
     # their own origins; once a loop closure joins the sessions, the
-    # optimiser would fit priors that disagree by the distance between the
-    # two origins (pilsbot/pilsbot_navigation#9).
-    with pytest.raises(RuntimeError, match=r'gps:=true.*delete_db_on_start:=true'):
-        expand(gps='true', **arguments)
+    # optimiser fits priors that disagree by the distance between the two
+    # origins (pilsbot/pilsbot_navigation#9). Allowed with a warning until
+    # multi-session mapping with GNSS is respecified
+    # (pilsbot/pilsbot_navigation#16).
+    with launch_log(tmp_path) as records:
+        started = rtabmap(gps='true', **arguments)
+
+    assert '-d' not in started.arguments
+    assert started.parameters['Optimizer/PriorsIgnored'] == 'false'
+    [warning] = warnings_in(records)
+    for consequence in ['delete_db_on_start:=false', 'new GNSS origin in every run',
+                        'loop closure', 'distance between the origins',
+                        "rtabmap's map frame (map)", 'newest session', 'respecified later']:
+        assert consequence in warning
+
+
+@pytest.mark.parametrize('arguments', [
+    {'gps': 'true', 'delete_db_on_start': 'true'},
+    {},  # gps:=false continues the database: no GNSS origin to take
+    {'delete_db_on_start': 'true'},
+])
+def test_no_warning_without_gnss_priors_in_a_continued_database(tmp_path, arguments):
+    with launch_log(tmp_path) as records:
+        rtabmap(**arguments)
+
+    assert warnings_in(records) == []
 
 
 def test_gps_maps_into_a_new_database():
