@@ -22,7 +22,9 @@ node's fix in the database:
   origin found here, is the previous session's.
 - The node that set it may be gone: while the robot stands, rtabmap drops
   each new node (RGBD/LinearUpdate). If node 1 had no fix, the first node
-  with one usually is such a node.
+  with one usually is such a node. Under mapping.launch.py gps:=true node 1
+  normally has none: rtabmap gets /fix only once the robot has moved
+  (gnss_motion_gate.py), and node 1 is made while it stands.
 
 Every prior holds where its fix lies from the origin, though, so the origin
 follows from any prior: origin_of() finds the point from which the fix lies

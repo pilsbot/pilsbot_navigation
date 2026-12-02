@@ -16,8 +16,11 @@ LAUNCH_FILE = PACKAGE / 'launch' / 'mapping.launch.py'
 RTABMAP = ('rtabmap_slam', 'rtabmap')
 RGBD_SYNC = ('rtabmap_sync', 'rgbd_sync')
 STEREO_SYNC = ('rtabmap_sync', 'stereo_sync')
+GATE = ('pilsbot_navigation', 'gnss_motion_gate.py')
 # Where the sync node hands the paired images to rtabmap.
 RGBD_IMAGE = '/rtabmap/rgbd_image'
+# Where the motion gate hands rtabmap the fixes (gps:=true).
+GATED_FIX = '/rtabmap/fix_gated'
 
 
 def expand(**arguments):
@@ -81,9 +84,10 @@ def test_no_visual_odometry_and_no_viewer(input_):
     assert 'rtabmap_viz' not in packages
 
 
+@pytest.mark.parametrize('gps', ['false', 'true'])
 @pytest.mark.parametrize('input_', ['depth', 'stereo'])
-def test_the_nodes_share_the_rtabmap_namespace(input_):
-    for node in nodes(input=input_).values():
+def test_the_nodes_share_the_rtabmap_namespace(input_, gps):
+    for node in nodes(input=input_, gps=gps, delete_db_on_start='true').values():
         assert node.namespace == 'rtabmap'
 
 
@@ -275,15 +279,18 @@ def test_gps_maps_into_a_new_database():
 
 # --- Sim time ------------------------------------------------------------------
 
+@pytest.mark.parametrize('gps', ['false', 'true'])
 @pytest.mark.parametrize('input_', ['depth', 'stereo'])
-def test_wall_time_by_default(input_):
-    for node in nodes(input=input_).values():
+def test_wall_time_by_default(input_, gps):
+    for node in nodes(input=input_, gps=gps, delete_db_on_start='true').values():
         assert node.parameters['use_sim_time'] is False
 
 
+@pytest.mark.parametrize('gps', ['false', 'true'])
 @pytest.mark.parametrize('input_', ['depth', 'stereo'])
-def test_use_sim_time_reaches_every_node(input_):
-    for node in nodes(input=input_, use_sim_time='true').values():
+def test_use_sim_time_reaches_every_node(input_, gps):
+    for node in nodes(input=input_, gps=gps, delete_db_on_start='true',
+                      use_sim_time='true').values():
         assert node.parameters['use_sim_time'] is True
 
 
@@ -304,19 +311,43 @@ def test_the_graph_is_optimised_with_g2o(gps):
 
 
 def test_without_gps_rtabmap_ignores_priors_and_reads_no_fixes():
-    node = rtabmap()
+    started = nodes()
+    node = started[RTABMAP]
 
     assert node.parameters['Optimizer/PriorsIgnored'] == 'true'
     # rtabmap always subscribes to gps/fix: left at /rtabmap/gps/fix, where
     # nothing publishes.
     assert 'gps/fix' not in node.remappings
+    assert GATE not in started
 
 
 def test_gps_puts_the_fixes_into_the_graph_as_priors():
     node = rtabmap_with_gps()
 
-    assert node.remappings['gps/fix'] == '/fix'
     assert node.parameters['Optimizer/PriorsIgnored'] == 'false'
+
+
+@pytest.mark.parametrize('input_', ['depth', 'stereo'])
+def test_gps_adds_the_motion_gate(input_):
+    assert set(nodes(input=input_, gps='true', delete_db_on_start='true')) == \
+        {SYNC_NODES[input_], RTABMAP, GATE}
+
+
+def test_rtabmap_gets_fix_only_once_the_robot_has_moved():
+    # The robot often stands for a while after booting. rtabmap keeps node 1
+    # and drops new nodes while it stands (RGBD/LinearUpdate), so a fix from
+    # the start of the standing would set rtabmap's GNSS origin and node 1's
+    # prior; the M8's error drifts meanwhile (5 m in the sim's 70 s,
+    # pilsbot/pilsbot_navigation#19). The gate passes /fix on once the
+    # controller's odometry has moved 0.5 m from its start pose, and from
+    # then on every fix.
+    started = nodes(gps='true', delete_db_on_start='true')
+    gate = started[GATE]
+
+    assert started[RTABMAP].remappings['gps/fix'] == GATED_FIX
+    assert gate.name == 'gnss_motion_gate'
+    assert gate.remappings == {'fix': '/fix', 'odom': '/odom', 'fix_gated': GATED_FIX}
+    assert gate.parameters['threshold'] == 0.5
 
 
 @pytest.mark.parametrize('gps', ['false', 'true'])

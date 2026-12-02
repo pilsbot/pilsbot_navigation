@@ -1,5 +1,5 @@
-# The heading initialiser, first_fix_datum, gnss_odometry_guard and
-# rtabmap_map_offset as ROS nodes, in this process, against fake
+# The heading initialiser, first_fix_datum, gnss_odometry_guard,
+# gnss_motion_gate and rtabmap_map_offset as ROS nodes, in this process, against fake
 # navsat_transform (and rtabmap) services and topics. Each test runs the
 # node in its own namespace, so a robot or sim on the same ROS_DOMAIN_ID is
 # not disturbed (the nodes use relative names; the launch file remaps them).
@@ -26,6 +26,8 @@ from tf2_ros.transform_broadcaster import TransformBroadcaster
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pilsbot_navigation.first_fix_datum import FirstFixDatum  # noqa: E402, I100
+from pilsbot_navigation.gnss_motion_gate import GnssMotionGate, \
+    NO_ODOMETRY_WARNING_AFTER  # noqa: E402
 from pilsbot_navigation.gnss_odometry_guard import GnssOdometryGuard, \
     is_unplaced  # noqa: E402
 from pilsbot_navigation.heading_initialiser import HeadingInitialiser  # noqa: E402
@@ -387,6 +389,150 @@ def test_the_guard_counts_drops_in_a_row(ros):
     spin_until(executor, lambda: guard.dropped >= 4, 2.0)
 
     assert (guard.dropped, guard.in_a_row) == (4, 4)
+
+
+# --- gnss_motion_gate (rtabmap's GNSS input) ---------------------------------------------
+
+class GateTest:
+    """The gate's inputs (odom, fix) and what it passes on (fix_gated)."""
+
+    def __init__(self, context, executor, namespace, **parameters):
+        self.executor = executor
+        self.node = rclpy.create_node('gate_test', namespace=namespace, context=context)
+        executor.add_node(self.node)
+        overrides = [rclpy.parameter.Parameter(name, value=value)
+                     for name, value in parameters.items()]
+        self.gate = GnssMotionGate(namespace=namespace, context=context,
+                                   parameter_overrides=overrides)
+        executor.add_node(self.gate)
+        self.odom = self.node.create_publisher(Odometry, 'odom', 50)
+        self.fix = self.node.create_publisher(NavSatFix, 'fix', 10)
+        self.passed = []
+        self.node.create_subscription(NavSatFix, 'fix_gated', self.passed.append, 10)
+        spin_for(executor, 0.5)
+
+    def publish_odom(self, x, y=0.0):
+        message = Odometry()
+        message.header.frame_id = 'odom'
+        message.child_frame_id = 'base_footprint'
+        message.pose.pose.position.x = x
+        message.pose.pose.position.y = y
+        message.pose.pose.orientation.w = 1.0
+        self.odom.publish(message)
+        spin_for(self.executor, 0.03)
+
+    def publish_fix(self, seconds):
+        message = NavSatFix()
+        message.header.stamp = stamp(seconds)
+        message.header.frame_id = 'gps'
+        message.status.status = NavSatStatus.STATUS_FIX
+        message.latitude, message.longitude = 53.0758, 8.8072
+        self.fix.publish(message)
+        spin_for(self.executor, 0.03)
+
+    def passed_stamps(self, count):
+        spin_until(self.executor, lambda: len(self.passed) >= count, 2.0)
+        spin_for(self.executor, 0.2)
+        return [m.header.stamp.sec for m in self.passed]
+
+
+def test_the_gate_holds_fixes_back_until_the_robot_moves(ros):
+    test = GateTest(*ros)
+
+    test.publish_fix(1)  # no odometry yet: the robot may stand
+    test.publish_odom(5.0)
+    test.publish_fix(2)
+    test.publish_odom(5.3)  # 0.3 m: still standing for the gate
+    test.publish_fix(3)
+    test.publish_odom(5.6)  # 0.6 m: moving
+    test.publish_fix(4)
+    test.publish_odom(6.6)
+    test.publish_fix(5)
+
+    assert test.passed_stamps(2) == [4, 5]
+    assert test.gate.held_back == 3
+    assert test.gate.passed == 2
+
+
+def test_the_gate_passes_every_fix_after_the_robot_moved_also_standing(ros):
+    # rtabmap drops nodes while the robot stands; the nodes after a stop
+    # carry fresh fixes.
+    test = GateTest(*ros)
+    test.publish_odom(0.0)
+    test.publish_odom(0.5)
+    test.publish_odom(1.0)
+
+    for second in range(1, 6):
+        test.publish_odom(1.0)  # standing again
+        test.publish_fix(second)
+
+    assert test.passed_stamps(5) == [1, 2, 3, 4, 5]
+    assert test.gate.held_back == 0
+
+
+def test_the_fixes_are_passed_on_unchanged(ros):
+    test = GateTest(*ros)
+    test.publish_odom(0.0)
+    test.publish_odom(0.0, 0.5)
+    test.publish_odom(0.0, 1.0)
+    message = NavSatFix()
+    message.header.stamp = stamp(7.25)
+    message.header.frame_id = 'gps'
+    message.status.status = NavSatStatus.STATUS_SBAS_FIX
+    message.latitude, message.longitude, message.altitude = 53.07581, 8.80723, 6.75
+    message.position_covariance = [4.41, 0.0, 0.0, 0.0, 4.41, 0.0, 0.0, 0.0, 17.64]
+    message.position_covariance_type = NavSatFix.COVARIANCE_TYPE_DIAGONAL_KNOWN
+    test.fix.publish(message)
+
+    spin_until(ros[1], lambda: test.passed, 2.0)
+    assert test.passed == [message]
+
+
+def test_the_gate_holds_fixes_back_after_an_odometry_reset_while_standing(ros):
+    # The controller restarts while the robot stands: its odometry jumps
+    # from where the drive before ended back to 0.
+    test = GateTest(*ros)
+    test.publish_odom(20.0)
+    test.publish_odom(20.0)
+    test.publish_odom(0.0)
+    test.publish_fix(1)
+    test.publish_odom(float('nan'))
+    test.publish_fix(2)
+    test.publish_odom(0.3)
+    test.publish_odom(0.6)  # 0.6 m from the reset: moving
+    test.publish_fix(3)
+
+    assert test.passed_stamps(1) == [3]
+    assert test.gate.held_back == 2
+    assert test.gate.gate.jumps == 1
+
+
+def test_the_gate_reports_fixes_held_back_without_odometry(ros):
+    # tf-only odometry, or a bag without /odom: rtabmap would silently get
+    # no GNSS.
+    test = GateTest(*ros)
+    for second in range(1, NO_ODOMETRY_WARNING_AFTER):
+        test.publish_fix(second)
+    assert not test.gate.missing_odometry()
+
+    test.publish_fix(NO_ODOMETRY_WARNING_AFTER)
+    assert test.gate.held_back == NO_ODOMETRY_WARNING_AFTER
+    assert test.gate.missing_odometry()
+
+    test.publish_odom(0.0)
+    assert not test.gate.missing_odometry()
+
+
+def test_the_gates_threshold_is_a_parameter(ros):
+    test = GateTest(*ros, threshold=2.0)
+    test.publish_odom(0.0)
+    test.publish_odom(1.5)
+    test.publish_fix(1)
+    test.publish_odom(2.5)
+    test.publish_fix(2)
+
+    assert test.passed_stamps(1) == [2]
+    assert test.gate.held_back == 1
 
 
 # --- rtabmap_map_offset -----------------------------------------------------------------

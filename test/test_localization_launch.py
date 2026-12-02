@@ -27,6 +27,11 @@ OFFSET = ('pilsbot_navigation', 'rtabmap_map_offset.py')
 RTABMAP = ('rtabmap_slam', 'rtabmap')
 RGBD_SYNC = ('rtabmap_sync', 'rgbd_sync')
 STEREO_SYNC = ('rtabmap_sync', 'stereo_sync')
+GATE = ('pilsbot_navigation', 'gnss_motion_gate.py')
+# mapping.launch.py's nodes (backend:=rtabmap), under /rtabmap.
+MAPPING_NODES = {RTABMAP, RGBD_SYNC, STEREO_SYNC, GATE}
+# rtabmap's GNSS input: /fix through the motion gate.
+GATED_FIX = '/rtabmap/fix_gated'
 BACKENDS = ['rtabmap', 'ekf']
 # navsat_transform's GNSS positions before the guard.
 UNGUARDED = '/navsat_transform/odometry/gps'
@@ -128,7 +133,7 @@ def flags(*true):
 # --- Backends -------------------------------------------------------------------
 
 def test_rtabmap_is_the_default_backend():
-    assert set(nodes(backend=None)) == {RTABMAP, RGBD_SYNC, NAVSAT, OFFSET}
+    assert set(nodes(backend=None)) == {RTABMAP, RGBD_SYNC, GATE, NAVSAT, OFFSET}
 
 
 def test_the_ekf_backend_runs_one_ekf_navsat_transform_and_the_heading_initialiser():
@@ -146,7 +151,7 @@ def test_the_localisation_nodes_are_in_the_root_namespace(backend):
     # /fromLL, /toLL, /set_pose and /datum are the services and topic the
     # spec names; rtabmap's nodes are mapping.launch.py's, under /rtabmap.
     for key, node in nodes(backend=backend, datum='first_fix').items():
-        if key[0].startswith('rtabmap_'):
+        if key in MAPPING_NODES:
             assert node.namespace == 'rtabmap'
         else:
             assert node.namespace in ('', '/', None), key
@@ -475,7 +480,7 @@ def test_an_unknown_use_sim_time_value_fails_the_launch(value):
 def test_the_rtabmap_backend_runs_rtabmap_navsat_transform_and_the_offset():
     # No EKF, no heading initialiser (rtabmap finds the heading from its
     # GNSS priors), no GNSS guard (nothing fuses navsat's odometry/gps).
-    assert set(rtabmap_nodes()) == {RTABMAP, RGBD_SYNC, NAVSAT, OFFSET}
+    assert set(rtabmap_nodes()) == {RTABMAP, RGBD_SYNC, GATE, NAVSAT, OFFSET}
 
 
 def test_rtabmap_maps_with_gnss_priors_in_rtabmap_map():
@@ -488,9 +493,33 @@ def test_rtabmap_maps_with_gnss_priors_in_rtabmap_map():
     assert parameters['odom_frame_id'] == 'odom'
     assert parameters['frame_id'] == 'base_footprint'
     assert parameters['publish_tf'] is True
-    assert node.remappings['gps/fix'] == '/fix'
     assert parameters['Optimizer/PriorsIgnored'] == 'false'
     assert parameters['Optimizer/Strategy'] == '1'
+
+
+@pytest.mark.parametrize('arguments', [{}, {'datum': 'first_fix'}])
+def test_only_rtabmap_gets_fix_through_the_motion_gate(arguments):
+    # rtabmap gets /fix only once the robot has moved
+    # (pilsbot/pilsbot_navigation#19): a fix from the start of a long
+    # standing would be its GNSS origin and node 1's prior. Every other
+    # reader of /fix sees every fix: navsat_transform, first_fix_datum (the
+    # datum is the first fix, where the robot stands), rtabmap_map_offset
+    # (it compares rtabmap's track with the fixes), and the reference EKF
+    # beside rtabmap in the localisation test and recording, which read
+    # /fix themselves.
+    started = rtabmap_nodes(**arguments)
+
+    assert started[RTABMAP].remappings['gps/fix'] == GATED_FIX
+    assert started[GATE].remappings['fix'] == '/fix'
+    assert started[GATE].remappings['fix_gated'] == GATED_FIX
+    assert started[GATE].remappings['odom'] == '/odom'
+    assert started[NAVSAT].resolve('gps/fix') == '/fix'
+    assert started[OFFSET].resolve('fix') == '/fix'
+    if FIRST_FIX_DATUM in started:
+        assert started[FIRST_FIX_DATUM].resolve('fix') == '/fix'
+    # The gated fixes go from the gate to rtabmap only.
+    assert {key for key, node in started.items()
+            if GATED_FIX in node.remappings.values()} == {RTABMAP, GATE}
 
 
 @pytest.mark.parametrize('arguments, check', [
