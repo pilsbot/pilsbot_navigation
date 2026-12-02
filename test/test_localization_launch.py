@@ -523,8 +523,13 @@ def test_rtabmap_maps_into_its_own_database_by_default():
 
 def test_rtabmap_continues_a_database_with_one_warning(tmp_path):
     # Allowed until multi-session mapping with GNSS is respecified
-    # (pilsbot/pilsbot_navigation#16). mapping.launch.py, included with
-    # gps:=true, logs the warning; this file adds none of its own.
+    # (pilsbot/pilsbot_vscode_ws#41, section Later). mapping.launch.py,
+    # included with gps:=true, logs the warning; this file adds none of its
+    # own. rtabmap loads the previous session's last nodes into working
+    # memory (rtabmap 0.23.13, Memory::loadDataFromDb -> loadLastNodes), so
+    # get_map_data's graph is the previous session's until the new one has
+    # nodes, and rtabmap_map_offset may place rtabmap_map at its origin.
+    # The warning says so.
     with launch_log(tmp_path) as records:
         started = rtabmap_nodes(delete_db_on_start='false')
 
@@ -533,7 +538,8 @@ def test_rtabmap_continues_a_database_with_one_warning(tmp_path):
     [warning] = warnings_in(records)
     for consequence in ['delete_db_on_start:=false', 'new GNSS origin in every run',
                         'distance between the origins', 'rtabmap_map_offset places rtabmap_map',
-                        'newest session', 'respecified later']:
+                        'newest session', 'previous session\'s origin',
+                        'span min_track (5 m)', 'respecified later']:
         assert consequence in warning
 
 

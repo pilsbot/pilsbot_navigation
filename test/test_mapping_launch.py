@@ -244,7 +244,7 @@ def test_gps_continues_a_database_with_one_warning(tmp_path, arguments):
     # optimiser fits priors that disagree by the distance between the two
     # origins (pilsbot/pilsbot_navigation#9). Allowed with a warning until
     # multi-session mapping with GNSS is respecified
-    # (pilsbot/pilsbot_navigation#16).
+    # (pilsbot/pilsbot_vscode_ws#41, section Later).
     with launch_log(tmp_path) as records:
         started = rtabmap(gps='true', **arguments)
 
@@ -262,7 +262,7 @@ def test_gps_continues_a_database_with_one_warning(tmp_path, arguments):
     {},  # gps:=false continues the database: no GNSS origin to take
     {'delete_db_on_start': 'true'},
 ])
-def test_no_warning_without_gnss_priors_in_a_continued_database(tmp_path, arguments):
+def test_no_warning_unless_gnss_priors_meet_a_continued_database(tmp_path, arguments):
     with launch_log(tmp_path) as records:
         rtabmap(**arguments)
 
