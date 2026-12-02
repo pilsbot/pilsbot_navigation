@@ -3,16 +3,41 @@
 # so a route covers both at once. test_localization_scenarios.py checks them
 # without Gazebo, and plans every route on citysim_block's streets with a
 # kinematic model of the robot (route_path).
+from collections import namedtuple
 import math
 import os
 
 BACKENDS = ('rtabmap', 'ekf')
 
-# Agreed after the M3 spike (pilsbot/pilsbot_navigation#8 and #9, spec
-# pilsbot/pilsbot_vscode_ws#41): heading <= 10 deg and position <= 6 m from
-# 25 m driven on, where the EKF's heading initialiser has reset it (after
-# 20 m); with start_heading (ekf only), the same from the first estimate
-# on, standing included (pilsbot/pilsbot_navigation#12). rtabmap is
+# GNSS-level (M8) tolerances. M3's absolute accuracy is bounded by the
+# u-blox M8 (spec pilsbot/pilsbot_vscode_ws#41, "Accuracy", 2026-12-02):
+# these are a regression guard at that level, not a navigation
+# requirement. Street level, <= 1 m and <= 5 deg relative to the planning
+# map, is milestone 4, map-relative localisation
+# (pilsbot/pilsbot_vscode_ws#50).
+#
+# Q51 (2026-12-02): the position check is relative to the receiver. A run
+# passes when its worst position error over the checked stretch is at most
+# the worst GNSS error over the same stretch plus GNSS_LEVEL_MARGIN_M, and
+# its worst heading error at most GNSS_LEVEL_HEADING. The fixed 6 m before
+# it tested the relay's seed rather than the estimator: with sensor_seed 0
+# the receiver itself is 5 to 6 m off after long standing. Both errors are
+# in map: the estimate's is map -> base_footprint against ground-truth
+# base_footprint, the receiver's is /fix against the ground-truth gps
+# antenna (gnss_level, over_stretch; test_localization.launch.py).
+GNSS_LEVEL_MARGIN_M = 1.0
+GNSS_LEVEL_HEADING = math.radians(10.0)
+# A single fix lies this close to the antenna's true position (m): the
+# relay's error stayed within 6.03 m with sensor_seed 0, within 1 m at the
+# start of a run. Used where the test checks a fix itself (the first fix
+# as datum, node 1's fix), not the estimate.
+FIX_NEAR_ANTENNA = 6.0
+
+# Where the check starts, agreed after the M3 spike
+# (pilsbot/pilsbot_navigation#8 and #9, spec pilsbot/pilsbot_vscode_ws#41):
+# from 25 m driven on, where the EKF's heading initialiser has reset it
+# (after 20 m); with start_heading (ekf only), from the first estimate on,
+# standing included (pilsbot/pilsbot_navigation#12). rtabmap is
 # checked from 20 m (#9 allows tighter checks where the runs support
 # them). From 15 m it is not safe: in the review of #13 it was within 3.9
 # deg and 2.4 m from 15 m on in all four scenarios, but in one of the next
@@ -29,8 +54,6 @@ BACKENDS = ('rtabmap', 'ekf')
 # which no check distance would have passed; rtabmap_map_offset now warns
 # about such a track). Those runs fail whatever the check distance; the
 # localisation test needs an idle machine for rtabmap.
-HEADING_TOLERANCE = math.radians(10.0)
-POSITION_TOLERANCE = 6.0
 CHECK_FROM = {'ekf': 25.0, 'rtabmap': 20.0}
 FROM_LL_TOLERANCE = 0.1  # m, at 100 m from the origin
 ROUND_TRIP_TOLERANCE = 0.001  # m, toLL then fromLL
@@ -194,6 +217,52 @@ SCENARIOS = {
         'datum': 'first_fix',
     },
 }
+
+
+class GnssLevel(namedtuple('GnssLevel',
+                           'worst_position worst_heading gnss_worst gnss_mean fixes limit')):
+    """A run's GNSS-level (M8) check: its worst errors against the receiver's."""
+
+    @property
+    def position_ok(self):
+        return self.worst_position <= self.limit
+
+    @property
+    def heading_ok(self):
+        return self.worst_heading <= GNSS_LEVEL_HEADING
+
+    @property
+    def passed(self):
+        return self.position_ok and self.heading_ok
+
+    def describe(self):
+        return (f'estimate worst {self.worst_position:.2f} m; GNSS over the same stretch worst '
+                f'{self.gnss_worst:.2f} m, mean {self.gnss_mean:.2f} m ({self.fixes} fixes); '
+                f'limit {self.limit:.2f} m (GNSS worst + {GNSS_LEVEL_MARGIN_M:g} m); heading '
+                f'worst {math.degrees(self.worst_heading):.1f} deg, limit '
+                f'{math.degrees(GNSS_LEVEL_HEADING):.1f} deg')
+
+
+def gnss_level(worst_position, worst_heading, gnss_errors):
+    """
+    Return the GNSS-level (M8) check of a run's worst errors (m, rad).
+
+    gnss_errors: the receiver's position errors (m) over the same stretch.
+    The position limit is their worst plus GNSS_LEVEL_MARGIN_M.
+    """
+    errors = list(gnss_errors)
+    if not errors:
+        raise ValueError('no GNSS error over the checked stretch')
+    if not all(math.isfinite(error) and error >= 0.0 for error in errors):
+        raise ValueError(f'invalid GNSS errors {errors}')
+    worst = max(errors)
+    return GnssLevel(worst_position, worst_heading, worst, sum(errors) / len(errors),
+                     len(errors), worst + GNSS_LEVEL_MARGIN_M)
+
+
+def over_stretch(timed, start, end):
+    """Return the values of the (stamp, value) pairs stamped from start to end."""
+    return [value for stamp, value in timed if start <= stamp <= end]
 
 
 def check_from(backend, name):

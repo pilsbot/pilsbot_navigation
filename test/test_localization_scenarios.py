@@ -291,9 +291,9 @@ def test_it_passes_only_when_position_and_heading_pass():
 
 
 def test_the_description_names_the_estimate_the_receiver_the_limit_and_the_heading():
-    text = gnss_level(6.93, math.radians(11.1), [5.0, 6.03]).describe()
+    text = gnss_level(6.93, math.radians(11.1), [5.0, 6.2]).describe()
 
-    for part in ('6.93 m', 'GNSS', '6.03 m', '5.51 m', '7.03 m', '11.1 deg', '10.0 deg',
+    for part in ('6.93 m', 'GNSS', '6.20 m', '5.60 m', '7.20 m', '11.1 deg', '10.0 deg',
                  '2 fixes'):
         assert part in text, part
 
