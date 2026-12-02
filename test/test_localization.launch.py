@@ -55,7 +55,7 @@
 # Needs Gazebo Fortress (ign), ros_gz, gz_ros2_control, pilsbot_simulation,
 # citysim, robot_localization and (backend:=rtabmap) rtabmap. About a
 # minute per ekf run (two with long_standing); with the cameras the sim runs
-# slower than real time, so an rtabmap run takes about 3 minutes (6 with
+# slower than real time, so an rtabmap run takes 4 to 5 minutes (10 with
 # long_standing). Skipped where those are missing, or with
 # PILSBOT_SKIP_GAZEBO_TESTS=1; `colcon test --ctest-args -LE gazebo` leaves
 # it out as well. PILSBOT_LOCALIZATION_BACKENDS and

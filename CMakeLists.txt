@@ -68,10 +68,10 @@ if(BUILD_TESTING)
   # s of sim time in citysim_block (long_standing 112 s), plus starting and
   # stopping the sim: eleven ekf runs without cameras (about 1 min each, 2
   # for long_standing): 845 s; eight rtabmap runs with the cameras (the sim
-  # at about 0.26 of real time) and the reference EKF (3.5 to 4.5 min each,
-  # 8 for long_standing): 2116 s; 2961 s in all on the development machine
-  # (2026-12-02). PILSBOT_LOCALIZATION_BACKENDS=ekf (or rtabmap) runs one
-  # backend. The timeout leaves more than twice the whole.
+  # at about 0.2 of real time) and the reference EKF (4 to 5.5 min each,
+  # 10.5 for long_standing): 2636 s; 3481 s in all on the development
+  # machine (2026-12-02). PILSBOT_LOCALIZATION_BACKENDS=ekf (or rtabmap)
+  # runs one backend. The timeout leaves more than twice the whole.
   add_launch_test(test/test_localization.launch.py
     RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
     TIMEOUT 7200
