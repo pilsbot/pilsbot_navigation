@@ -96,11 +96,11 @@ NORTH_STREET_90 = {'x': '-13.2', 'y': '-20.0', 'yaw': str(math.pi / 2)}
 TURN_LEFT_GENTLE = [('wait', 10.0), ('straight', 15.8, 1.0), ('turn', 90, -0.111, 1.0),
                     ('straight', 22.0, 1.0)]
 # West on the main road's northern lane, a sharp right turn into the
-# north-south street at 0.8 m/s (+0.3 rad, radius 2.2 m), north on it. 87
-# deg of odometry yaw: the steering turns 3 deg more while it returns to 0,
-# so the robot heads north (route_path).
+# north-south street at 0.8 m/s (+0.3 rad, radius 2.2 m), north on it. 82
+# deg of odometry yaw: the robot turns about 8 deg more while the steering
+# returns to 0 (measured in the sim), so it heads north (route_path).
 WEST_LANE_180 = {'x': '5.0', 'y': '1.8', 'yaw': str(math.pi)}
-TURN_RIGHT_SHARP = [('wait', 10.0), ('straight', 17.8, 1.0), ('turn', 87, 0.3, 0.8),
+TURN_RIGHT_SHARP = [('wait', 10.0), ('straight', 17.8, 1.0), ('turn', 82, 0.3, 0.8),
                     ('straight', 23.0, 1.0)]
 
 SCENARIOS = {
@@ -161,7 +161,7 @@ SCENARIOS = {
         'rtabmap_equivalent': 'turn_left_gentle',
     },
     # A sharp right turn at 0.8 m/s, out of and back into straights at
-    # 1 m/s; within the initialiser's 20 m are 58 deg of it.
+    # 1 m/s; within the initialiser's 20 m are 52 deg of it.
     'turn_right_sharp': {
         'spawn': WEST_LANE_180,
         'start_heading': None,
@@ -250,9 +250,11 @@ PLANNING_MARGIN = 0.5
 # pilsbot_description's profile: front axle pivot to rear axle centre
 # (base_footprint).
 WHEELBASE = 0.67
-# The steering follows its command at this rate (rad/s; the test's
-# steering_angle_velocity).
-STEERING_RATE = 1.0
+# The steering follows its command at about this rate (rad/s): out of the
+# sharp right turn (87 deg of odometry yaw at +0.3 rad and 0.8 m/s) the
+# robot turned 8.0 deg more in the sim (ground truth 7.9), the model 8.0
+# at 0.5 (1.0, the test's steering_angle_velocity, gives 3.2).
+STEERING_RATE = 0.5
 
 
 def free_area_margin(x, y):
