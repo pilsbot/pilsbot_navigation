@@ -63,15 +63,17 @@ if(BUILD_TESTING)
     RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
     TIMEOUT 2000
     LABELS "launch_test;gazebo")
-  # Per backend and scenario (test/localization_scenarios.py) about 50 to 60
-  # s of sim time in citysim_block, plus starting and stopping the sim: five
-  # ekf runs without cameras (about 1 min each), four rtabmap runs with the
-  # cameras and the reference EKF (about 3 min each): 1048 s in all on the
-  # development machine (2026-12-01), 1323 s while it was busy with other
-  # builds and tests. The timeout leaves more than twice that.
+  # Per backend and scenario (test/localization_scenarios.py) about 45 to 60
+  # s of sim time in citysim_block (long_standing 112 s), plus starting and
+  # stopping the sim: eleven ekf runs without cameras (about 1 min each, 2
+  # for long_standing): 845 s; eight rtabmap runs with the cameras (the sim
+  # at about 0.26 of real time) and the reference EKF (3.5 to 4.5 min each,
+  # 8 for long_standing): 2116 s; 2961 s in all on the development machine
+  # (2026-12-02). PILSBOT_LOCALIZATION_BACKENDS=ekf (or rtabmap) runs one
+  # backend. The timeout leaves more than twice the whole.
   add_launch_test(test/test_localization.launch.py
     RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
-    TIMEOUT 3000
+    TIMEOUT 7200
     LABELS "launch_test;gazebo")
   # The replay test: replay.launch.py on the bag in test/data (recorded in
   # the sim), as a Kohlfahrt log from the Humble robot, as a converted
