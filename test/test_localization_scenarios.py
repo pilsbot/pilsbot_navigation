@@ -10,11 +10,12 @@ from ament_index_python.packages import get_package_share_directory, PackageNotF
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from localization_scenarios import AGREEMENT_FROM, AGREEMENT_SPAN, BACKENDS, check_from, \
-    CHECK_FROM, checked_while_standing, datum, DRIVEN_TURNS, free_area_margin, \
-    HEADING_INITIALISER_DISTANCE, in_free_area, LONG_STANDING, MIN_TRACK, PARKED_CAR, \
-    phase_speed, PLANNING_MARGIN, POSITION_TOLERANCE, ROBOT_RADIUS, route_path, runs, \
-    SCENARIOS, STREETS, turns, WHEELBASE  # noqa: E402, I100
+from localization_scenarios import AGREEMENT_FROM, AGREEMENT_HEADING, AGREEMENT_POSITION, \
+    AGREEMENT_SPAN, BACKENDS, check_from, CHECK_FROM, checked_while_standing, datum, \
+    DRIVEN_TURNS, FIX_NEAR_ANTENNA, free_area_margin, gnss_level, GNSS_LEVEL_HEADING, \
+    GNSS_LEVEL_MARGIN_M, HEADING_INITIALISER_DISTANCE, in_free_area, LONG_STANDING, \
+    MIN_TRACK, over_stretch, PARKED_CAR, phase_speed, PLANNING_MARGIN, ROBOT_RADIUS, \
+    route_path, runs, SCENARIOS, STREETS, turns, WHEELBASE  # noqa: E402, I100
 
 
 def driven(name):
@@ -235,12 +236,85 @@ def test_each_backend_runs_datum_first_fix(backend):
         # Far enough from the site origin that a map at the site origin
         # would fail the position check.
         spawn = SCENARIOS[name]['spawn']
-        assert math.hypot(float(spawn['x']), float(spawn['y'])) > 2 * POSITION_TOLERANCE
+        assert math.hypot(float(spawn['x']), float(spawn['y'])) > 2 * FIX_NEAR_ANTENNA
 
 
 @pytest.mark.parametrize('name', list(SCENARIOS))
 def test_datum_is_site_or_first_fix(name):
     assert datum(name) in ('site', 'first_fix')
+
+
+# --- GNSS-level (M8) tolerances -----------------------------------------------------
+# Q51 (spec pilsbot/pilsbot_vscode_ws#41, 2026-12-02): the position check is
+# relative to the receiver. Street level is milestone 4 (#50).
+
+
+def test_the_gnss_level_margin_is_1_m_and_the_heading_limit_10_deg():
+    assert GNSS_LEVEL_MARGIN_M == 1.0
+    assert GNSS_LEVEL_HEADING == pytest.approx(math.radians(10.0))
+
+
+def test_the_position_limit_is_the_worst_gnss_error_plus_the_margin():
+    level = gnss_level(2.0, 0.0, [2.5, 5.6, 3.1])
+
+    assert level.limit == pytest.approx(5.6 + GNSS_LEVEL_MARGIN_M)
+    assert level.gnss_worst == pytest.approx(5.6)
+    assert level.gnss_mean == pytest.approx((2.5 + 5.6 + 3.1) / 3)
+    assert level.fixes == 3
+
+
+def test_an_estimate_at_the_limit_passes_and_beyond_it_fails():
+    assert gnss_level(4.0, 0.0, [3.0]).position_ok
+    assert not gnss_level(4.01, 0.0, [3.0]).position_ok
+
+
+def test_an_estimate_following_a_drifting_receiver_passes():
+    # rtabmap/long_standing before Q51: 6.93 m with the receiver up to
+    # 6.03 m off over the same stretch; the fixed 6 m failed it.
+    assert gnss_level(6.93, 0.0, [5.0, 5.8, 6.03]).position_ok
+
+
+def test_an_estimate_much_worse_than_the_receiver_fails():
+    # The receiver within 1.7 m: an estimate 3 m off is not GNSS level.
+    assert not gnss_level(3.0, 0.0, [0.9, 1.7, 1.2]).position_ok
+
+
+def test_the_heading_limit_stays_10_deg():
+    assert gnss_level(0.0, math.radians(10.0), [1.0]).heading_ok
+    assert not gnss_level(0.0, math.radians(10.1), [1.0]).heading_ok
+
+
+def test_it_passes_only_when_position_and_heading_pass():
+    assert gnss_level(1.0, math.radians(5.0), [1.0]).passed
+    assert not gnss_level(3.0, math.radians(5.0), [1.0]).passed
+    assert not gnss_level(1.0, math.radians(11.0), [1.0]).passed
+
+
+def test_the_description_names_the_estimate_the_receiver_the_limit_and_the_heading():
+    text = gnss_level(6.93, math.radians(11.1), [5.0, 6.03]).describe()
+
+    for part in ('6.93 m', 'GNSS', '6.03 m', '5.51 m', '7.03 m', '11.1 deg', '10.0 deg',
+                 '2 fixes'):
+        assert part in text, part
+
+
+@pytest.mark.parametrize('errors', [[], [math.nan], [-0.1], [1.0, math.inf]])
+def test_no_limit_without_valid_gnss_errors(errors):
+    with pytest.raises(ValueError):
+        gnss_level(1.0, 0.0, errors)
+
+
+def test_the_stretch_takes_the_entries_stamped_within_it():
+    timed = [(9.9, 'before'), (10.0, 'first'), (12.5, 'inside'), (20.0, 'last'),
+             (20.1, 'after')]
+
+    assert over_stretch(timed, 10.0, 20.0) == ['first', 'inside', 'last']
+
+
+def test_the_agreement_check_is_unchanged():
+    # rtabmap against the reference EKF beside it: absolute, not GNSS level.
+    assert AGREEMENT_POSITION == 3.0
+    assert AGREEMENT_HEADING == pytest.approx(math.radians(12.0))
 
 
 # --- The routes on citysim_block's streets -------------------------------------------
