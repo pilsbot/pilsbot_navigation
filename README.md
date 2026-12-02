@@ -559,18 +559,23 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   estimate must be **GNSS level (M8)** from 25 m driven on under `ekf` and
   from 20 m under `rtabmap`, with `start_heading` from the first estimate
   on, while the robot stands (from the EKF's first GNSS position; before
-  it the EKF sits at `map`'s origin, logged), and there must be one from
+  it the EKF sits at `map`'s origin, 5–35 m off: logged, not checked, and
+  at most 2 s, #21), and there must be one from
   there on; under `rtabmap` there must be none while the robot stands.
   GNSS level: the worst heading error within 10°, and the worst position
   error at most the worst GNSS error over the same stretch plus 1 m
-  (`GNSS_LEVEL_MARGIN_M`). Both are measured in `map`: the estimate
-  (`map` -> `base_footprint`) against ground-truth `base_footprint`,
-  `/fix` against the ground-truth `gps` antenna. The fixed 6 m before it
+  (`GNSS_LEVEL_MARGIN_M`). The estimate (`map` -> `base_footprint`)
+  against ground-truth `base_footprint` in `map`, `/fix` against the
+  ground-truth `gps` antenna (a distance, the same in Gazebo's world frame
+  and in `map`), every fix over the stretch compared (no gap over 2 s).
+  The fixed 6 m before it
   tested the relay's seed rather than the estimator: after 70 s of
   standing the receiver itself is 5–6 m off (Q51 in
   pilsbot/pilsbot_vscode_ws#41). Street level (≤ 1 m, ≤ 5° relative to
   the planning map) is milestone 4 (pilsbot/pilsbot_vscode_ws#50).
-  `/gps/filtered` must be GNSS level likewise over the same stretch;
+  `/gps/filtered` must be GNSS level likewise over the same stretch,
+  standing included, matched with ground truth as it arrives: at least 15
+  compared per second and no gap over 0.5 s;
   the initialiser must reset the EKF exactly once (never with
   `start_heading`, never under `rtabmap`); `map`'s origin must be at the
   datum (the site origin, or the first fix on `/fix`: `fromLL` within
@@ -591,7 +596,11 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   (2026-12-02); `PILSBOT_LOCALIZATION_BACKENDS=ekf` or
   `PILSBOT_LOCALIZATION_SCENARIOS=unknown_heading_90` (comma-separated)
   run a part. It also skips itself without `robot_localization`, rtabmap
-  or `citysim`.
+  or `citysim`. The `rtabmap` runs need an idle machine: under load rtabmap
+  starves for images (#7), and a run fails with few map updates and
+  `rtabmap_map` placed late or its heading off at 20 m (2 and 1 of 8
+  runs in two full runs at load 9–18, 2026-12-02; all passed on rerun). Rerun such a scenario alone with the variables
+  above.
 - `test/test_replay.launch.py` (no Gazebo): the **replay test**, once per
   scenario. `replay.launch.py` on `test/data/replay_citysim_block`, a drive
   recorded in `citysim_block` with every topic of `recording.yaml` while the
