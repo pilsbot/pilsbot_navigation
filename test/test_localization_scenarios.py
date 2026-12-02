@@ -11,8 +11,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from localization_scenarios import AGREEMENT_FROM, AGREEMENT_HEADING, AGREEMENT_POSITION, \
-    AGREEMENT_SPAN, BACKENDS, check_from, CHECK_FROM, checked_while_standing, datum, \
-    DRIVEN_TURNS, FIX_NEAR_ANTENNA, free_area_margin, gnss_level, GNSS_LEVEL_HEADING, \
+    AGREEMENT_SPAN, BACKENDS, check_from, CHECK_FROM, checked_while_standing, coverage, \
+    datum, DRIVEN_TURNS, FILTERED_MAX_GAP, FILTERED_MIN_RATE, FIX_MAX_GAP, FIX_NEAR_ANTENNA, \
+    free_area_margin, gnss_level, GNSS_LEVEL_HEADING, \
     GNSS_LEVEL_MARGIN_M, HEADING_INITIALISER_DISTANCE, in_free_area, LONG_STANDING, \
     MIN_TRACK, over_stretch, PARKED_CAR, phase_speed, PLANNING_MARGIN, ROBOT_RADIUS, \
     route_path, runs, SCENARIOS, STREETS, turns, WHEELBASE  # noqa: E402, I100
@@ -309,6 +310,67 @@ def test_the_stretch_takes_the_entries_stamped_within_it():
              (20.1, 'after')]
 
     assert over_stretch(timed, 10.0, 20.0) == ['first', 'inside', 'last']
+
+
+# --- Coverage of the checked stretch ------------------------------------------------
+# /gps/filtered and /fix must be compared over the whole stretch, not only
+# where ground truth was still at hand (pilsbot/pilsbot_navigation#12, review
+# of PR #18): the largest gap without a compared stamp, the edges included.
+
+
+def test_an_evenly_covered_stretch_has_its_period_as_largest_gap():
+    stamps = [10.0 + 0.1 * index for index in range(101)]
+
+    covered = coverage(stamps, 10.0, 20.0)
+
+    assert covered.count == 101
+    assert covered.largest_gap == pytest.approx(0.1)
+    assert covered.rate == pytest.approx(10.1)
+
+
+def test_a_stretch_compared_only_from_later_on_has_its_start_as_a_gap():
+    # As /gps/filtered under start_heading before the fix: ground truth
+    # looked up after the drive, the standing phase silently left out.
+    stamps = [12.0 + 0.1 * index for index in range(81)]
+
+    assert coverage(stamps, 10.0, 20.0).largest_gap == pytest.approx(2.0)
+
+
+def test_a_stretch_compared_only_up_to_earlier_has_its_end_as_a_gap():
+    stamps = [10.0 + 0.1 * index for index in range(51)]
+
+    assert coverage(stamps, 10.0, 20.0).largest_gap == pytest.approx(5.0)
+
+
+def test_a_hole_in_the_middle_is_the_largest_gap():
+    stamps = [10.0, 10.5, 11.0, 14.0, 14.5, 15.0]
+
+    assert coverage(stamps, 10.0, 15.0).largest_gap == pytest.approx(3.0)
+
+
+def test_stamps_outside_the_stretch_do_not_cover_it_and_order_does_not_matter():
+    stamps = [9.0, 25.0, 15.0, 11.0, 19.0]
+
+    covered = coverage(stamps, 10.0, 20.0)
+
+    assert covered.count == 3
+    assert covered.largest_gap == pytest.approx(4.0)
+
+
+def test_nothing_compared_leaves_the_whole_stretch_a_gap():
+    covered = coverage([], 10.0, 20.0)
+
+    assert covered.count == 0
+    assert covered.largest_gap == pytest.approx(10.0)
+    assert covered.rate == 0.0
+
+
+def test_coverage_limits_hold_the_navsat_and_relay_rates():
+    # navsat_transform publishes /gps/filtered at 30 Hz, the relay /fix at
+    # 1 Hz (config/localization.yaml, pilsbot_simulation's relay).
+    assert FILTERED_MAX_GAP <= 0.5
+    assert FILTERED_MIN_RATE >= 15.0
+    assert 1.0 < FIX_MAX_GAP <= 2.5
 
 
 def test_the_agreement_check_is_unchanged():

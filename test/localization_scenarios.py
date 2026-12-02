@@ -265,6 +265,27 @@ def over_stretch(timed, start, end):
     return [value for stamp, value in timed if start <= stamp <= end]
 
 
+# The checked stretch must be covered (coverage): /gps/filtered (navsat_transform,
+# 30 Hz) without a gap over FILTERED_MAX_GAP and at FILTERED_MIN_RATE at
+# least, /fix (the relay, 1 Hz) without a gap over FIX_MAX_GAP (s of sim time).
+FILTERED_MAX_GAP = 0.0
+FILTERED_MIN_RATE = 0.0
+FIX_MAX_GAP = 0.0
+
+
+Coverage = namedtuple('Coverage', 'count rate largest_gap')
+
+
+def coverage(stamps, start, end):
+    """
+    Return how the stamps cover the stretch from start to end (s).
+
+    count and rate (per s) of the stamps within it, and the largest gap
+    without one, from start to the first and from the last to end included.
+    """
+    return Coverage(0, 0.0, 0.0)  # not implemented yet
+
+
 def check_from(backend, name):
     """Return the odometry (m) from which a run's estimate is checked."""
     return 0.0 if SCENARIOS[name]['start_heading'] is not None else CHECK_FROM[backend]
