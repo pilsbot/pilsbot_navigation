@@ -82,6 +82,7 @@ from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from robot_localization.srv import FromLL, ToLL
+from rtabmap_msgs.msg import Info
 from rtabmap_msgs.srv import GetMap
 from sensor_msgs.msg import NavSatFix, NavSatStatus
 import tf2_ros
@@ -130,6 +131,9 @@ MAP_LINKS = {
     'rtabmap': {'/tf': {('rtabmap_map', 'odom')}, '/tf_static': {('map', 'rtabmap_map')}},
 }
 ODOM_PARENT_PUBLISHER = {'ekf': '/ekf_filter_node', 'rtabmap': '/rtabmap/rtabmap'}
+# rtabmap's statistics, one per map update: how fast it keeps up with the
+# images (it starves for them on a busy machine, pilsbot/pilsbot_navigation#7).
+RTABMAP_INFO = '/rtabmap/info'
 # The robot's pose in map as nav_msgs/Odometry.
 ROBOT_IN_MAP = {'ekf': '/odometry/global', 'rtabmap': '/odometry/filtered'}
 
@@ -273,7 +277,11 @@ class TestLocalization(unittest.TestCase):
                        durability=DurabilityPolicy.TRANSIENT_LOCAL))
         cls.node.create_subscription(Odometry, '/odom', cls.on_odom, 50)
         cls.node.create_subscription(PoseWithCovarianceStamped, '/set_pose', cls.on_set_pose, 10)
-        cls.node.create_subscription(NavSatFix, '/fix', cls.fixes.append, 10)
+        cls.node.create_subscription(NavSatFix, '/fix', cls.on_fix, 10)
+        # Fixes not yet matched with ground truth (driven, standing, fix),
+        # and the GNSS errors (driven, standing, east, north) of the matched.
+        cls.unmatched_fixes = deque()
+        cls.gnss_errors = []
         cls.node.create_subscription(Odometry, EKF_GNSS, cls.on_ekf_gnss, 10)
         for topic in cls.robot_in_map:
             cls.node.create_subscription(
@@ -292,6 +300,9 @@ class TestLocalization(unittest.TestCase):
         cls.to_ll = cls.node.create_client(ToLL, '/toLL')
         cls.reference_to_ll = cls.node.create_client(ToLL, f'/{REFERENCE}/toLL')
         cls.map_data = cls.node.create_client(GetMap, '/rtabmap/rtabmap/get_map_data')
+        # rtabmap's updates: (sim time, wall time, its node id).
+        cls.rtabmap_updates = []
+        cls.node.create_subscription(Info, RTABMAP_INFO, cls.on_rtabmap_info, 10)
         # The drive's samples (Sample), and the last sample's sim time.
         cls.samples = []
         cls.last_sample = -math.inf
@@ -300,6 +311,8 @@ class TestLocalization(unittest.TestCase):
         # (east, north), from their toLL (test_0, after the drive).
         cls.map_origin = None
         cls.reference_origin = None
+        # Sim time when the robot started to drive.
+        cls.drive_start = None
 
     @classmethod
     def tearDownClass(cls):
@@ -327,6 +340,11 @@ class TestLocalization(unittest.TestCase):
         cls.odom = message
 
     @classmethod
+    def on_fix(cls, fix):
+        cls.fixes.append(fix)
+        cls.unmatched_fixes.append((cls.driven, cls.standing, fix))
+
+    @classmethod
     def on_set_pose(cls, message):
         cls.set_poses.append((cls.driven, message))
 
@@ -334,6 +352,11 @@ class TestLocalization(unittest.TestCase):
     def on_ekf_gnss(cls, _):
         if cls.first_gnss is None:
             cls.first_gnss = cls.node.get_clock().now().nanoseconds * 1e-9
+
+    @classmethod
+    def on_rtabmap_info(cls, message):
+        cls.rtabmap_updates.append((cls.node.get_clock().now().nanoseconds * 1e-9,
+                                    time.monotonic(), message.ref_id))
 
     @classmethod
     def on_robot_in_map(cls, topic):
@@ -419,6 +442,7 @@ class TestLocalization(unittest.TestCase):
         if now - self.last_sample < SAMPLE_PERIOD:
             return
         type(self).last_sample = now
+        self.match_fixes()
         estimate = self.estimate()
         stamp = estimate[0] if estimate is not None else now
         self.samples.append(Sample(
@@ -455,21 +479,41 @@ class TestLocalization(unittest.TestCase):
 
         return self.spin_until(done, TIMEOUTS[backend]['phase'], every)
 
-    def report_gnss_error(self):
-        """Log the relay's GNSS error against the ground-truth antenna (for the record)."""
-        errors = []
-        for fix in self.fixes:
-            truth = self.ground_truth_at(stamp_seconds(fix.header.stamp))
-            if truth is None:
+    def match_fixes(self):
+        """Match the fixes received since the last call with ground truth (GNSS errors)."""
+        while self.unmatched_fixes:
+            driven, standing, fix = self.unmatched_fixes[0]
+            stamp = stamp_seconds(fix.header.stamp)
+            if self.now() - stamp < 0.2:
+                return  # ground truth may not have arrived yet
+            self.unmatched_fixes.popleft()
+            truth = self.ground_truth_at(stamp)
+            if truth is None or not has_position(fix):
                 continue
             east, north = lat_lon_to_enu(ORIGIN, fix.latitude, fix.longitude)
-            antenna = (truth[0] + ANTENNA_AHEAD * math.cos(truth[2]),
-                       truth[1] + ANTENNA_AHEAD * math.sin(truth[2]))
-            errors.append(math.hypot(east - antenna[0], north - antenna[1]))
-        if errors:
-            self.node.get_logger().info(
-                f'GNSS error of the {len(errors)} fixes matched to ground truth: mean '
-                f'{np.mean(errors):.2f} m, max {np.max(errors):.2f} m')
+            self.gnss_errors.append((
+                driven, standing, east - truth[0] - ANTENNA_AHEAD * math.cos(truth[2]),
+                north - truth[1] - ANTENNA_AHEAD * math.sin(truth[2])))
+
+    def report_gnss_error(self, run):
+        """Log the relay's GNSS error against the ground-truth antenna (for the record)."""
+        errors = self.gnss_errors
+        if not errors:
+            self.node.get_logger().info(f'{run}: no fix matched to ground truth')
+            return
+        size = [math.hypot(e[2], e[3]) for e in errors]
+        self.node.get_logger().info(
+            f'{run}: GNSS error of the {len(errors)} fixes matched to ground truth: mean '
+            f'{np.mean(size):.2f} m, max {np.max(size):.2f} m')
+        standing = [e for e in errors if e[1]]
+        moments = [('first', errors[0])]
+        if standing:
+            moments.append(('last while standing', standing[-1]))
+        moments += [(f'at {distance} m', next(e for e in errors if e[0] >= distance))
+                    for distance in (10, 20, 30, 40) if errors[-1][0] >= distance]
+        moments.append(('last', errors[-1]))
+        self.node.get_logger().info(f'{run}: GNSS error (east, north): ' + '; '.join(
+            f'{name} ({e[2]:+.2f}, {e[3]:+.2f}) m' for name, e in moments))
 
     def origin_of(self, client):
         """Return the (east, north) in Gazebo's world frame of the origin of client's map."""
@@ -525,9 +569,23 @@ class TestLocalization(unittest.TestCase):
                     f'worst position {max(e[0] for e in after):.2f} m, worst heading '
                     f'{math.degrees(max(e[1] for e in after)):.1f} deg')
 
+    def report_rtabmap_rate(self, run, sim_start, wall_start):
+        """Log how often rtabmap updated its map during the route, and the machine's load."""
+        updates = [u for u in self.rtabmap_updates if u[0] >= sim_start]
+        sim, wall = self.now() - sim_start, time.monotonic() - wall_start
+        self.node.get_logger().info(
+            f'{run}: rtabmap updated its map {len(updates)} times during the route '
+            f'({len(updates) / max(sim, 1e-9):.2f} per s of sim time, '
+            f'{len(updates) / max(wall, 1e-9):.2f} per s of wall time), last node '
+            f'{updates[-1][2] if updates else "(none)"}; load average '
+            f'{" ".join(Path("/proc/loadavg").read_text().split()[:3])}')
+
     def test_0_the_estimate_follows_ground_truth(self, backend, scenario):
         run = f'{backend}/{scenario}'
         wall_start = time.monotonic()
+        self.node.get_logger().info(
+            f'{run}: load average at the start '
+            f'{" ".join(Path("/proc/loadavg").read_text().split()[:3])}')
         self.assertTrue(self.spin_until(lambda: self.odom is not None and self.now() > 0.0,
                                         TIMEOUTS[backend]['odom']), 'no /odom or no /clock')
         self.assertTrue(self.spin_until(lambda: self.ground_truth.latest(MODEL) is not None,
@@ -537,6 +595,8 @@ class TestLocalization(unittest.TestCase):
         try:
             for index, phase in enumerate(route):
                 type(self).standing = index == 0 and phase[0] == 'wait'
+                if phase[0] != 'wait' and self.drive_start is None:
+                    type(self).drive_start = self.now()
                 truth_before = self.ground_truth.latest(MODEL).transform
                 driven_before, yaw_before = self.driven, self.odom_yaw()
                 completed = self.run_phase(backend, phase)
@@ -564,6 +624,8 @@ class TestLocalization(unittest.TestCase):
             f'{run}: wall time {time.monotonic() - wall_start:.0f} s to the end of the route '
             f'({time.monotonic() - wall_route:.0f} s for its {self.now() - sim_route:.0f} s of '
             f'sim time)')
+        if backend == 'rtabmap':
+            self.report_rtabmap_rate(run, sim_route, wall_route)
 
         type(self).map_origin = self.origin_of(self.to_ll)
         if backend == 'rtabmap':
@@ -572,7 +634,7 @@ class TestLocalization(unittest.TestCase):
             f'{run}: map\'s origin at ({self.map_origin[0]:.3f}, {self.map_origin[1]:.3f}) in '
             f'Gazebo\'s world frame')
 
-        self.report_gnss_error()
+        self.report_gnss_error(run)
         self.report_standing(run, backend)
         rows = [(s.driven,) + pose_errors(s.estimate, in_map(s.truth, self.map_origin))
                 for s in self.samples if s.estimate is not None and s.truth is not None]
@@ -807,7 +869,8 @@ class TestLocalization(unittest.TestCase):
         self.node.get_logger().info(
             f'{scenario}: map -> rtabmap_map ({offset.translation.x:.3f}, '
             f'{offset.translation.y:.3f}) after {placed_at:.1f} m; fromLL of node 1\'s fix '
-            f'({expected[0]:.3f}, {expected[1]:.3f})')
+            f'({expected[0]:.3f}, {expected[1]:.3f}), taken at {fix.stamp:.1f} s, '
+            f'{self.drive_start - fix.stamp:.1f} s before the robot started to drive')
         self.assertLess(math.hypot(offset.translation.x - expected[0],
                                    offset.translation.y - expected[1]), 0.01)
         self.assertEqual((offset.rotation.x, offset.rotation.y, offset.rotation.z,
