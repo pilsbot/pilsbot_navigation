@@ -24,7 +24,10 @@ from then on every fix: rtabmap keeps node 1 while the robot stands, and a
 fix from the start of a long standing (the robot usually stands after
 booting) would be its GNSS origin and node 1's prior while the GNSS error
 drifts (pilsbot/pilsbot_navigation#19). Its first fix and origin are thus
-from the drive. Use gps:=true with delete_db_on_start:=true: rtabmap
+from the drive, one rtabmap node interval after the gate opened (longer
+when rtabmap updates slowly). gps:=true therefore needs /odom, although
+rtabmap takes its odometry from tf: without it the gate holds every fix
+back (and warns). Use gps:=true with delete_db_on_start:=true: rtabmap
 0.23 takes a new GNSS origin in every run, also in a continued database,
 whose earlier sessions' priors are relative to their own origins. With
 delete_db_on_start:=false the launch logs a warning and continues the
@@ -143,7 +146,8 @@ def rtabmap_node(use_sim_time, database_path, delete_db_on_start, gps, map_frame
             # odom -> base_footprint transform at each pair's stamp and does
             # not subscribe to /odom (the same odometry; rtabmap would take
             # its yaw variance, 1000 rad^2 in acker_diff_controller.yaml, as
-            # the odometry links' heading uncertainty).
+            # the odometry links' heading uncertainty). With gps:=true
+            # gnss_motion_gate reads /odom.
             'odom_frame_id': 'odom',
             'publish_tf': True,
             'database_path': database_path,

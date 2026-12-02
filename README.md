@@ -149,8 +149,23 @@ controller's `odom` -> `base_footprint` the frames are `map` -> `odom` ->
   attaches a fix to a node only within its detection period (1 s) of the
   node's stamp, so node 1, made while standing, has no fix, and the
   origin is the first fix of the drive. 0.5 m is the heading initialiser's
-  pair spacing; standing odometry does not move, and the first fix comes
-  about a second into the drive. Other readers of `/fix` (navsat_transform,
+  pair spacing; standing odometry does not move. **The cost:** rtabmap's
+  first fix comes one rtabmap node interval after the gate opened, and its
+  placement in `map` (`rtabmap_map_offset`) waits for that. At rtabmap's
+  detection rate (1 Hz) that is about a second, 0.6–1.3 m into the drive in
+  the sim, with `rtabmap_map` placed after 6–7 m. When rtabmap updates
+  slowly, the interval grows with it: starved of images (#7), at 0.05–0.25
+  updates per sim s, the origin fix came 0.6–22 m into the drive and
+  `rtabmap_map` was placed after 8–43 m (without the gate, at similar
+  rates, after 7–10 m in 6 of 8 routes). The robot's rtabmap may run slowly
+  too. A jump of the odometry before the gate opened (one step longer than
+  0.5 m: a controller reset, which sets the odometry back to 0, or a bag
+  that loops) does not open it: the gate measures from the new position
+  and logs a warning; non-finite positions are ignored. **The gate needs
+  `/odom`:** rtabmap itself takes the odometry from tf, but without `/odom`
+  (tf-only odometry, a bag without the topic) the gate never opens and
+  rtabmap gets no GNSS; after 10 fixes held back without any odometry the
+  gate warns (every 30 s). Other readers of `/fix` (navsat_transform,
   `first_fix_datum`, `rtabmap_map_offset`, recording) see every fix.
 
 On the robot, `mjpeg_node` needs to publish `camera_info` and, for
