@@ -18,7 +18,13 @@ g2o.
 gps:=true adds /fix to the graph: rtabmap stores the fix nearest to each
 node's stamp with the node and puts the node there as a prior. Its map frame
 is then east-north at its GNSS origin (the first fix it stored in this run),
-not at the start pose. Use gps:=true with delete_db_on_start:=true: rtabmap
+not at the start pose. rtabmap gets /fix through gnss_motion_gate, only
+once the controller's odometry has moved 0.5 m from its start pose, and
+from then on every fix: rtabmap keeps node 1 while the robot stands, and a
+fix from the start of a long standing (the robot usually stands after
+booting) would be its GNSS origin and node 1's prior while the GNSS error
+drifts (pilsbot/pilsbot_navigation#19). Its first fix and origin are thus
+from the drive. Use gps:=true with delete_db_on_start:=true: rtabmap
 0.23 takes a new GNSS origin in every run, also in a continued database,
 whose earlier sessions' priors are relative to their own origins. With
 delete_db_on_start:=false the launch logs a warning and continues the
@@ -36,6 +42,14 @@ from launch_ros.actions import Node
 
 NAMESPACE = 'rtabmap'
 RGBD_IMAGE = f'/{NAMESPACE}/rgbd_image'
+# gps:=true: the sensors, and rtabmap's GNSS input, /fix through the motion
+# gate.
+FIX = '/fix'
+ODOM = '/odom'
+GATED_FIX = f'/{NAMESPACE}/fix_gated'
+# m of odometry from the start pose after which the gate passes fixes on:
+# the heading initialiser's pair spacing (gnss_motion_gate.py has why).
+GATE_THRESHOLD = 0.5
 DEPTH = '/camera/stereo/depth'
 LEFT = '/camera/left/image_rect'
 LEFT_INFO = '/camera/left/camera_info'
@@ -117,7 +131,7 @@ def rtabmap_node(use_sim_time, database_path, delete_db_on_start, gps, map_frame
     if gps:
         # rtabmap always subscribes to gps/fix; without gps:=true it stays
         # /rtabmap/gps/fix, where nothing publishes.
-        remappings.append(('gps/fix', '/fix'))
+        remappings.append(('gps/fix', GATED_FIX))
     return Node(
         package='rtabmap_slam', executable='rtabmap', name='rtabmap',
         namespace=NAMESPACE, output='screen',
@@ -171,6 +185,15 @@ def rtabmap_node(use_sim_time, database_path, delete_db_on_start, gps, map_frame
         arguments=['-d'] if delete_db_on_start else [])
 
 
+def gnss_motion_gate_node(use_sim_time):
+    """Pass /fix on to rtabmap once the robot has moved (gps:=true)."""
+    return Node(
+        package='pilsbot_navigation', executable='gnss_motion_gate.py',
+        name='gnss_motion_gate', namespace=NAMESPACE, output='screen',
+        parameters=[{'use_sim_time': use_sim_time, 'threshold': GATE_THRESHOLD}],
+        remappings=[('fix', FIX), ('odom', ODOM), ('fix_gated', GATED_FIX)])
+
+
 def gnss_database_warning(gps, delete_db_on_start, map_frame):
     """Return the warning for GNSS priors in a continued database, or None."""
     if not gps or delete_db_on_start:
@@ -218,9 +241,12 @@ def launch_setup(context):
     if approximate:
         sync_parameters['approx_sync_max_interval'] = APPROXIMATE_SYNC_MAX_INTERVAL
 
-    return [
+    nodes = [
         sync_node(LaunchConfiguration('input').perform(context), sync_parameters),
         rtabmap_node(use_sim_time,
                      LaunchConfiguration('database_path').perform(context),
                      delete_db_on_start, gps, map_frame),
     ]
+    if gps:
+        nodes.append(gnss_motion_gate_node(use_sim_time))
+    return nodes

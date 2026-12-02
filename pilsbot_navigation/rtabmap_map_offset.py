@@ -10,7 +10,9 @@ This node publishes it on /tf_static, the only link between the two; rtabmap
 publishes rtabmap_map -> odom, the controller odom -> base_footprint.
 
 - The origin comes from rtabmap's graph (get_map_data; rtabmap_origin.py
-  has how): node 1's fix in a new database; in a continued one (the
+  has how): in a new database the first fix of the drive (rtabmap gets
+  /fix through gnss_motion_gate, only once the robot has moved; node 1,
+  made while the robot stands, has none); in a continued one (the
   launch files warn about it) the newest session's origin. Not from the
   first /fix this node sees. In a continued database the graph's newest
   session is the previous one until the new session has nodes (rtabmap
@@ -20,7 +22,7 @@ publishes rtabmap_map -> odom, the controller odom -> base_footprint.
 - The offset is published only once the session's nodes with fixes span
   min_track metres of odometry: before that rtabmap's heading is not fixed
   by the GNSS (the spike: 16 deg off after 2 m, 8 deg after 4 m). While the
-  robot stands, node 1 alone already has a fix.
+  robot stands, rtabmap has no fix.
 - Spanning min_track does not make rtabmap's heading right when its graph
   is sparse: rtabmap_map was placed after 18.3 m with rtabmap's heading
   about 105 deg off, and in other runs rtabmap's track stayed 80 to 90 deg

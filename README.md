@@ -119,11 +119,11 @@ controller's `odom` -> `base_footprint` the frames are `map` -> `odom` ->
   with the node and adds it to the graph as a prior
   (`Optimizer/PriorsIgnored: false`; weight 1/error, error = the square
   root of the fix's largest variance). The map frame is then east-north at
-  rtabmap's **GNSS origin**: the first fix it stored in this run, normally
-  node 1's. rtabmap 0.23 takes a new origin in every run, also when it
-  continues a database (`Memory::clear()` resets `_gpsOrigin`), while the
-  database keeps the earlier sessions' priors, relative to their own
-  origins: once a loop closure joined the sessions, the optimiser would
+  rtabmap's **GNSS origin**: the first fix it stored in this run (the
+  first of the drive, see below). rtabmap 0.23 takes a new origin in every
+  run, also when it continues a database (`Memory::clear()` resets
+  `_gpsOrigin`), while the database keeps the earlier sessions' priors,
+  relative to their own origins: once a loop closure joined the sessions, the optimiser would
   fit priors that disagree by the distance between the origins (metres,
   even from the same parking spot). So **use `gps:=true` with
   `delete_db_on_start:=true`**. With a continued database the launch logs
@@ -131,9 +131,27 @@ controller's `odom` -> `base_footprint` the frames are `map` -> `odom` ->
   the map frame is then at the newest session's origin (but see
   `rtabmap_map_offset` below). Multi-session mapping with GNSS (and
   localising with GNSS in an earlier map) is respecified later
-  (pilsbot/pilsbot_vscode_ws#41, section Later). `Rtabmap/LoopGPS` (on) looks for loop closures
-  only near the current fix. rtabmap puts `base_footprint` at the fix: it
-  ignores the antenna's offset (0.30 m ahead, URDF placeholder).
+  (pilsbot/pilsbot_vscode_ws#41, section Later). `Rtabmap/LoopGPS` (on)
+  looks for loop closures only near the current fix. rtabmap puts
+  `base_footprint` at the fix: it ignores the antenna's offset (0.30 m
+  ahead, URDF placeholder).
+- **rtabmap's GNSS input** (`gps:=true`): rtabmap reads `/fix` through
+  **`gnss_motion_gate`** (`/rtabmap/fix_gated`), which passes the fixes on
+  only once the controller's odometry (`/odom`) has moved more than
+  **0.5 m** from its start pose, and from then on every fix, also through
+  later stops. The robot usually stands for a while after booting, and
+  rtabmap keeps node 1 while it stands (it drops new nodes,
+  `RGBD/LinearUpdate`): with every fix, the fix from the start of the
+  standing became the GNSS origin and node 1's prior, while the M8's error
+  drifted. After 70 s of standing in the sim it had drifted 5 m, the graph
+  fitted node 1's stale prior against the drive's, and rtabmap's track
+  bent (23° at 10 m, up to 6.9 m off; this package's issue #19). rtabmap
+  attaches a fix to a node only within its detection period (1 s) of the
+  node's stamp, so node 1, made while standing, has no fix, and the
+  origin is the first fix of the drive. 0.5 m is the heading initialiser's
+  pair spacing; standing odometry does not move, and the first fix comes
+  about a second into the drive. Other readers of `/fix` (navsat_transform,
+  `first_fix_datum`, `rtabmap_map_offset`, recording) see every fix.
 
 On the robot, `mjpeg_node` needs to publish `camera_info` and, for
 `input:=depth`, the depth image (see above). The JPEG images need decoding
@@ -198,8 +216,8 @@ arguments given in the include, as the localisation test does.
   scale, UTM against rtabmap's local tangent plane). rtabmap does not
   publish its origin, so the node reads its graph (`get_map_data`): every
   GNSS prior holds its fix's east-north from the origin, which gives the
-  origin; in a new database it is node 1's fix (rtabmap stores one while
-  the robot stands). The node publishes
+  origin; in a new database it is the first fix of the drive (rtabmap
+  gets fixes only once the robot has moved, see above). The node publishes
   the offset once rtabmap's fixes span **5 m** of odometry (before that the
   GNSS does not fix rtabmap's heading: 16° off after 2 m, 8° after 4 m in
   the spike), checks it every 10 s and moves it when the origin moves (a
@@ -474,13 +492,15 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   `test/test_mapping_launch.py`, `test/test_localization_launch.py`: what
   the launch files start for each argument (no ROS graph, fast).
 - `test/test_track_heading.py`: the heading initialiser's fit and odometry
-  track (no ROS). `test/test_track_agreement.py`: rtabmap's track against
+  track (no ROS). `test/test_gnss_motion_gate.py`: when the gate of
+  rtabmap's GNSS input opens (no ROS). `test/test_track_agreement.py`: rtabmap's track against
   the fixes, and the sim's GNSS errors against `rtabmap_map_offset`'s
   limits (no ROS). `test/test_rtabmap_origin.py`: rtabmap's GNSS origin
   from the priors in its graph (no ROS graph; `test/rtabmap_graph.py` builds
   the graphs, `test/wgs84.py` is the tests' own WGS84 conversion).
   `test/test_localization_nodes.py`: the heading initialiser,
-  `first_fix_datum`, `gnss_odometry_guard` and `rtabmap_map_offset` as nodes
+  `first_fix_datum`, `gnss_odometry_guard`, `gnss_motion_gate` and
+  `rtabmap_map_offset` as nodes
   in the test process, each in its own namespace, against fake
   `navsat_transform` (and rtabmap) services and topics.
   `test/test_spinning.py`: the nodes end with exit code 0 when stopped,
@@ -562,8 +582,9 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   of it within 0.1 m, `toLL` then `fromLL` must return within 1 mm, and
   one node may give `odom` a parent (the EKF, or rtabmap below
   `rtabmap_map_offset`'s static `map` -> `rtabmap_map`). Under `rtabmap`,
-  `map` -> `rtabmap_map` must appear only after 5 m, at `fromLL` of node
-  1's fix within 1 cm, and the `ekf` backend runs beside rtabmap as a
+  `map` -> `rtabmap_map` must appear only after 5 m, at `fromLL` of
+  rtabmap's GNSS origin within 1 cm; that origin and every fix in
+  rtabmap's graph must be from the drive (`gnss_motion_gate`), and the `ekf` backend runs beside rtabmap as a
   reference (under `/ekf_reference`, `publish_tf:=false`, the same datum,
   on the same sensor data): from 25 m on (and after its reset) the two
   must agree within 3 m and 12°. The route's ground truth must keep the

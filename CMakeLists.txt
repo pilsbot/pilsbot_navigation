@@ -98,7 +98,8 @@ install(DIRECTORY launch config
 )
 
 # localization.launch.py's own nodes: the heading initialiser,
-# first_fix_datum, the GNSS guard and rtabmap_map_offset; replay.launch.py's
+# first_fix_datum, the GNSS guard and rtabmap_map_offset; mapping.launch.py's
+# GNSS motion gate (gps:=true); replay.launch.py's
 # bag_tf_filter and bag_covariances (Python package pilsbot_navigation,
 # scripts as executables).
 ament_python_install_package(${PROJECT_NAME})
@@ -106,6 +107,7 @@ install(PROGRAMS
   scripts/heading_initialiser.py
   scripts/first_fix_datum.py
   scripts/gnss_odometry_guard.py
+  scripts/gnss_motion_gate.py
   scripts/rtabmap_map_offset.py
   scripts/bag_tf_filter.py
   scripts/bag_covariances.py

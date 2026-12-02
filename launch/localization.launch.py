@@ -17,6 +17,9 @@ GNSS track after 20 m and resets the EKF once (/set_pose).
 
 backend:=rtabmap (default): mapping.launch.py with /fix as priors in
 rtabmap's graph (gps:=true; g2o), its map frame renamed rtabmap_map.
+rtabmap gets /fix only once the robot has moved (mapping.launch.py's
+gnss_motion_gate), so its GNSS origin is from the drive, not from the
+start of a long standing; this file's nodes read /fix itself.
 rtabmap publishes rtabmap_map -> odom; rtabmap_map_offset publishes
 map -> rtabmap_map, fromLL of rtabmap's GNSS origin, once rtabmap's fixes
 span 5 m (then it warns while rtabmap's last 10 m of track are off the
