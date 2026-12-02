@@ -299,10 +299,17 @@ arguments given in the include, as the localisation test does.
   position may be far off (from 180° off, the EKF alone may not converge).
   `start_heading` sets the EKF's start heading with (5°)² instead and
   skips the initialiser.
-- **Accuracy** (sim, M8-like GNSS errors): heading within 10° and
-  position within 6 m from 25 m driven on (`ekf`) or 20 m (`rtabmap`),
-  with `start_heading` from the first estimate on, standing included (the
-  localisation test's tolerances). Measured worst (`sensor_seed` 0, unknown start heading
+- **Accuracy: GNSS level (M8)** (sim, M8-like GNSS errors). Milestone 3's
+  absolute accuracy is bounded by the u-blox M8 receiver; the
+  localisation test's tolerances are a regression guard at that level,
+  not a navigation requirement. Heading within 10°, and the worst
+  position error at most the receiver's own worst error over the same
+  stretch plus 1 m (`/fix` against the ground-truth antenna; decision
+  Q51 in pilsbot/pilsbot_vscode_ws#41), from 25 m driven on (`ekf`) or
+  20 m (`rtabmap`), with `start_heading` from the first estimate on,
+  standing included. Street level, ≤ 1 m and ≤ 5° relative to the
+  planning map, is milestone 4, map-relative localisation
+  (pilsbot/pilsbot_vscode_ws#50). Measured worst (`sensor_seed` 0, unknown start heading
   0°/90°/180°/−90°, 2026-12-01): `rtabmap` from 20 m 3.8/1.9/3.8/2.0 m
   and 4.5°/1.6°/5.3°/1.4°, `ekf` from 25 m 3.2/2.6/3.3/2.6 m and
   3.9°/2.4°/4.1°/2.5°. Before 20 m rtabmap's heading can still be far
@@ -569,12 +576,26 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   (`long_standing`); and north with `datum:=first_fix`. `ekf` also drives
   the north and both turning routes with `start_heading`; `rtabmap`, which
   refuses `start_heading`, drives their unknown-heading twins instead. The
-  estimate must stay within 10° and 6 m of the ground truth from 25 m
-  driven on under `ekf` and from 20 m under `rtabmap`, with `start_heading`
-  from the first estimate on, while the robot stands (from the EKF's first
-  GNSS position; before it the EKF sits at `map`'s origin, logged), and
-  there must be one from there on; under `rtabmap` there must be none
-  while the robot stands. `/gps/filtered` must stay within 6 m likewise;
+  estimate must be **GNSS level (M8)** from 25 m driven on under `ekf` and
+  from 20 m under `rtabmap`, with `start_heading` from the first estimate
+  on, while the robot stands (from the EKF's first GNSS position; before
+  it the EKF sits at `map`'s origin, 5–35 m off: logged, not checked, and
+  at most 2 s, #21), and there must be one from
+  there on; under `rtabmap` there must be none while the robot stands.
+  GNSS level: the worst heading error within 10°, and the worst position
+  error at most the worst GNSS error over the same stretch plus 1 m
+  (`GNSS_LEVEL_MARGIN_M`). The estimate (`map` -> `base_footprint`)
+  against ground-truth `base_footprint` in `map`, `/fix` against the
+  ground-truth `gps` antenna (a distance, the same in Gazebo's world frame
+  and in `map`), every fix over the stretch compared (no gap over 2 s).
+  The fixed 6 m before it
+  tested the relay's seed rather than the estimator: after 70 s of
+  standing the receiver itself is 5–6 m off (Q51 in
+  pilsbot/pilsbot_vscode_ws#41). Street level (≤ 1 m, ≤ 5° relative to
+  the planning map) is milestone 4 (pilsbot/pilsbot_vscode_ws#50).
+  `/gps/filtered` must be GNSS level likewise over the same stretch,
+  standing included, matched with ground truth as it arrives: at least 15
+  compared per second and no gap over 0.5 s;
   the initialiser must reset the EKF exactly once (never with
   `start_heading`, never under `rtabmap`); `map`'s origin must be at the
   datum (the site origin, or the first fix on `/fix`: `fromLL` within
@@ -597,7 +618,11 @@ colcon test --packages-select pilsbot_navigation --ctest-args -LE gazebo # witho
   `PILSBOT_LOCALIZATION_BACKENDS=ekf` or
   `PILSBOT_LOCALIZATION_SCENARIOS=unknown_heading_90` (comma-separated)
   run a part. It also skips itself without `robot_localization`, rtabmap
-  or `citysim`.
+  or `citysim`. The `rtabmap` runs need an idle machine: under load rtabmap
+  starves for images (#7), and a run fails with few map updates and
+  `rtabmap_map` placed late or its heading off at 20 m (2 and 1 of 8
+  runs in two full runs at load 9–18, 2026-12-02; all passed on rerun). Rerun such a scenario alone with the variables
+  above.
 - `test/test_replay.launch.py` (no Gazebo): the **replay test**, once per
   scenario. `replay.launch.py` on `test/data/replay_citysim_block`, a drive
   recorded in `citysim_block` with every topic of `recording.yaml` while the

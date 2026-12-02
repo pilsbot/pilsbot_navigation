@@ -10,14 +10,23 @@
 # drive it compares them in map: Gazebo's world frame is east-north at the
 # site origin (Bremen Marktplatz), map east-north at the datum (toLL of
 # map's origin: the site origin, or the first fix with datum:=first_fix).
-# The tolerances were agreed after the M3 spike (pilsbot/pilsbot_navigation
-# #8, #9, #12): heading <= 10 deg and position <= 6 m, checked from 25 m
-# driven on (ekf; rtabmap from 20 m); with start_heading (ekf only), from
-# the first estimate on, while the robot stands and then drives. The first
-# estimate is the first after the EKF's first GNSS position (the test's
-# first /odometry/gps, plus 0.1 s for the EKF to fuse it): before it the EKF
-# sits at map's origin, its initial state, which is no estimate of the
-# position (logged, not checked). There must be an estimate from where a
+# The tolerances are GNSS-level (M8) (localization_scenarios.py; spec
+# pilsbot/pilsbot_vscode_ws#41, Q51): the worst position error over the
+# checked stretch at most the worst GNSS error over the same stretch plus
+# 1 m, the worst heading error at most 10 deg. The estimate's error in
+# map: map -> base_footprint against ground-truth base_footprint, moved
+# from Gazebo's world frame into map by map's origin. The receiver's error:
+# /fix against the ground-truth gps antenna (0.3 m ahead), a distance, the
+# same in either frame; every fix over the stretch compared (no gap over
+# 2 s). Street level is milestone 4 (pilsbot/pilsbot_vscode_ws#50). The
+# stretch starts at 25 m driven (ekf; rtabmap from 20 m, after
+# pilsbot/pilsbot_navigation#8, #9); with start_heading (ekf only), at the
+# first estimate, while the robot stands, and ends with the route. The
+# first estimate is the first after the EKF's first GNSS position (the
+# test's first /odometry/gps, plus 0.1 s for the EKF to fuse it): before it
+# the EKF sits at map's origin, its initial state, which is no estimate of
+# the position (logged, not checked, at most 2 s;
+# pilsbot/pilsbot_navigation#21). There must be an estimate from where a
 # run is checked on. Under rtabmap there must be none while the robot
 # stands: rtabmap_map is placed only once rtabmap's fixes span 5 m.
 # rtabmap refuses start_heading: it runs each start_heading scenario's
@@ -42,7 +51,9 @@
 # the origin within 1 mm; with datum:=first_fix the datum is the first fix
 # on /fix), fromLL of points 100 m east and north of the datum within
 # 0.1 m (map has the UTM scale, 4 cm per 100 m short), toLL -> fromLL round
-# trips within 1 mm, /gps/filtered on the robot, and one publisher gives odom
+# trips within 1 mm, /gps/filtered on the robot (GNSS level over the same
+# stretch, matched with ground truth as it arrives, the whole stretch
+# compared: at least 15 per s, no gap over 0.5 s), and one publisher gives odom
 # its parent: the EKF (map -> odom), or rtabmap (rtabmap_map -> odom) below
 # rtabmap_map_offset's static map -> rtabmap_map, which is fromLL of
 # rtabmap's GNSS origin and appears only once rtabmap's fixes span 5 m.
@@ -95,9 +106,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pilsbot_navigation.rtabmap_origin import gnss_origin, has_fix  # noqa: E402, I100
 from localization_scenarios import AGREEMENT_FROM, AGREEMENT_HEADING, AGREEMENT_POSITION, \
-    AGREEMENT_SPAN, check_from, checked_while_standing, datum, free_area_margin, \
-    FROM_LL_TOLERANCE, HEADING_TOLERANCE, MIN_TRACK, phase_speed, POSITION_TOLERANCE, \
-    ROUND_TRIP_TOLERANCE, runs, SCENARIOS  # noqa: E402, I100
+    AGREEMENT_SPAN, check_from, checked_while_standing, coverage, datum, FILTERED_MAX_GAP, \
+    FILTERED_MIN_RATE, FIX_MAX_GAP, FIX_NEAR_ANTENNA, free_area_margin, FROM_LL_TOLERANCE, \
+    gnss_level, MIN_TRACK, over_stretch, phase_speed, ROUND_TRIP_TOLERANCE, runs, \
+    SCENARIOS  # noqa: E402, I100
 from sim_test_support import gazebo_unavailable, ground_truth_bridge, GroundTruth, \
     launch_file, NothingLeftBehind, partition_actions  # noqa: E402
 from wgs84 import enu_to_lat_lon, lat_lon_to_enu  # noqa: E402
@@ -127,6 +139,18 @@ EKF_GNSS = '/odometry/gps'
 # s of sim time after the test received the first of them, by which the
 # EKF (30 Hz) has fused it.
 FUSED_AFTER = 0.1
+# With start_heading the EKF publishes map -> odom from its initial state
+# (map's origin) before that: 24 to 35 m off for about 1 s in the review of
+# PR #18. Logged, not checked against ground truth, but it must not last
+# longer than this (s of sim time) until pilsbot/pilsbot_navigation#21
+# decides what map shows before the first GNSS position.
+UNFUSED_WINDOW = 2.0
+# The relay's /fix period (s of sim time; pilsbot_simulation, 1 Hz).
+FIX_PERIOD = 1.0
+# A message is matched with ground truth once it is this old (s of sim time),
+# so that ground truth at its stamp has arrived; then it is still in
+# GroundTruth's history (1000 poses, about 10 s).
+MATCH_DELAY = 0.2
 # The package's own nodes (scripts/), whose exit codes are checked.
 OWN_NODES = ['rtabmap_map_offset.py', 'heading_initialiser.py', 'gnss_odometry_guard.py',
              'first_fix_datum.py', 'gnss_motion_gate.py']
@@ -162,6 +186,13 @@ DATABASES = []
 # truth at its stamp (world frame), the reference EKF at its stamp (its own
 # map), and the newest ground truth (world frame).
 Sample = namedtuple('Sample', 'stamp driven standing estimate truth reference latest_truth')
+# One fix matched with ground truth: stamp (s, the fix's), driven, standing,
+# and (east, north) in Gazebo's world frame of the fix and of the
+# ground-truth gps antenna at its stamp.
+GnssSample = namedtuple('GnssSample', 'stamp driven standing fix antenna')
+# One /gps/filtered with a position matched with ground truth: stamp (s, the
+# message's), driven, and its distance from ground-truth base_footprint (m).
+FilteredSample = namedtuple('FilteredSample', 'stamp driven error')
 
 
 def localization_unavailable():
@@ -267,8 +298,16 @@ class TestLocalization(unittest.TestCase):
         cls.robot_in_map = {topic: 0 for topic in set(ROBOT_IN_MAP.values())}
         # Sim time at which the test received the EKF's first GNSS position.
         cls.first_gnss = None
-        # /gps/filtered: (driven, stamp, latitude, longitude).
+        # /gps/filtered: (driven, stamp, latitude, longitude) of every one,
+        # those not yet matched with ground truth (driven, message), and the
+        # matched (FilteredSample). Matched as they arrive, like /fix:
+        # GroundTruth keeps only the last 1000 poses.
         cls.filtered_fixes = []
+        cls.unmatched_filtered = deque()
+        cls.filtered_samples = []
+        # Messages for which ground truth at their stamp was missing:
+        # {topic: count}.
+        cls.without_truth = {'/fix': 0, '/gps/filtered': 0}
         # Every (parent, child) seen on /tf and /tf_static that involves map
         # or rtabmap_map or has odom as child, and the odometry driven when
         # each first appeared.
@@ -285,9 +324,9 @@ class TestLocalization(unittest.TestCase):
         cls.node.create_subscription(PoseWithCovarianceStamped, '/set_pose', cls.on_set_pose, 10)
         cls.node.create_subscription(NavSatFix, '/fix', cls.on_fix, 10)
         # Fixes not yet matched with ground truth (driven, standing, fix),
-        # and the GNSS errors (driven, standing, east, north) of the matched.
+        # and the matched (GnssSample).
         cls.unmatched_fixes = deque()
-        cls.gnss_errors = []
+        cls.gnss_samples = []
         cls.node.create_subscription(Odometry, EKF_GNSS, cls.on_ekf_gnss, 10)
         for topic in cls.robot_in_map:
             cls.node.create_subscription(
@@ -319,6 +358,14 @@ class TestLocalization(unittest.TestCase):
         cls.reference_origin = None
         # Sim time when the robot started to drive.
         cls.drive_start = None
+        # Sim time when the test first saw a publisher of /fix (the relay):
+        # datum:=first_fix takes the first fix, which the test must receive
+        # too (test_2).
+        cls.fix_publisher_seen = None
+        # The checked stretch (first and last stamp, s of sim time) and its
+        # GNSS-level check (GnssLevel), from test_0.
+        cls.checked_stretch = None
+        cls.gnss_level = None
 
     @classmethod
     def tearDownClass(cls):
@@ -386,6 +433,7 @@ class TestLocalization(unittest.TestCase):
     def on_filtered_fix(cls, message):
         cls.filtered_fixes.append((cls.driven, stamp_seconds(message.header.stamp),
                                    message.latitude, message.longitude))
+        cls.unmatched_filtered.append((cls.driven, message))
 
     def spin_until(self, condition, timeout, every=None):
         """Spin until condition() is true; call every() about 20 times a second."""
@@ -449,7 +497,7 @@ class TestLocalization(unittest.TestCase):
         if now - self.last_sample < SAMPLE_PERIOD:
             return
         type(self).last_sample = now
-        self.match_fixes()
+        self.match_with_ground_truth()
         estimate = self.estimate()
         stamp = estimate[0] if estimate is not None else now
         self.samples.append(Sample(
@@ -486,25 +534,63 @@ class TestLocalization(unittest.TestCase):
 
         return self.spin_until(done, TIMEOUTS[backend]['phase'], every)
 
-    def match_fixes(self):
-        """Match the fixes received since the last call with ground truth (GNSS errors)."""
+    def match_with_ground_truth(self):
+        """
+        Match /fix and /gps/filtered received since the last call with ground truth.
+
+        Each as soon as it is MATCH_DELAY old, while ground truth at its
+        stamp is still in GroundTruth's history: /fix with the gps antenna
+        (GnssSample), /gps/filtered with base_footprint (FilteredSample).
+        """
         while self.unmatched_fixes:
             driven, standing, fix = self.unmatched_fixes[0]
             stamp = stamp_seconds(fix.header.stamp)
-            if self.now() - stamp < 0.2:
-                return  # ground truth may not have arrived yet
+            if self.now() - stamp < MATCH_DELAY:
+                break  # ground truth may not have arrived yet
             self.unmatched_fixes.popleft()
-            truth = self.ground_truth_at(stamp)
-            if truth is None or not has_position(fix):
+            if not has_position(fix):
                 continue
-            east, north = lat_lon_to_enu(ORIGIN, fix.latitude, fix.longitude)
-            self.gnss_errors.append((
-                driven, standing, east - truth[0] - ANTENNA_AHEAD * math.cos(truth[2]),
-                north - truth[1] - ANTENNA_AHEAD * math.sin(truth[2])))
+            truth = self.ground_truth_at(stamp)
+            if truth is None:
+                self.without_truth['/fix'] += 1
+                continue
+            self.gnss_samples.append(GnssSample(
+                stamp, driven, standing, lat_lon_to_enu(ORIGIN, fix.latitude, fix.longitude),
+                (truth[0] + ANTENNA_AHEAD * math.cos(truth[2]),
+                 truth[1] + ANTENNA_AHEAD * math.sin(truth[2]))))
+        while self.unmatched_filtered:
+            driven, message = self.unmatched_filtered[0]
+            stamp = stamp_seconds(message.header.stamp)
+            if self.now() - stamp < MATCH_DELAY:
+                break
+            self.unmatched_filtered.popleft()
+            if not (math.isfinite(message.latitude) and math.isfinite(message.longitude)):
+                continue  # checked in test_6
+            truth = self.ground_truth_at(stamp)
+            if truth is None:
+                self.without_truth['/gps/filtered'] += 1
+                continue
+            east, north = lat_lon_to_enu(ORIGIN, message.latitude, message.longitude)
+            self.filtered_samples.append(FilteredSample(
+                stamp, driven, math.hypot(east - truth[0], north - truth[1])))
+
+    def gnss_errors(self):
+        """
+        Return the (stamp, position error) of each matched fix.
+
+        The receiver's own error: /fix against the ground-truth gps antenna.
+        A distance, so the same in Gazebo's world frame and in map (a
+        translation apart): it is computed in the world frame.
+        """
+        return [(sample.stamp, math.hypot(sample.fix[0] - sample.antenna[0],
+                                          sample.fix[1] - sample.antenna[1]))
+                for sample in self.gnss_samples]
 
     def report_gnss_error(self, run, checked_from):
         """Log the relay's GNSS error against the ground-truth antenna (for the record)."""
-        errors = self.gnss_errors
+        # (driven, standing, east, north)
+        errors = [(g.driven, g.standing, g.fix[0] - g.antenna[0], g.fix[1] - g.antenna[1])
+                  for g in self.gnss_samples]
         if not errors:
             self.node.get_logger().info(f'{run}: no fix matched to ground truth')
             return
@@ -600,8 +686,14 @@ class TestLocalization(unittest.TestCase):
         self.node.get_logger().info(
             f'{run}: load average at the start '
             f'{" ".join(Path("/proc/loadavg").read_text().split()[:3])}')
+
+        def watch_fix_publisher():
+            if self.fix_publisher_seen is None and self.node.count_publishers('/fix') > 0:
+                type(self).fix_publisher_seen = self.now()
+
         self.assertTrue(self.spin_until(lambda: self.odom is not None and self.now() > 0.0,
-                                        TIMEOUTS[backend]['odom']), 'no /odom or no /clock')
+                                        TIMEOUTS[backend]['odom'], watch_fix_publisher),
+                        'no /odom or no /clock')
         self.assertTrue(self.spin_until(lambda: self.ground_truth.latest(MODEL) is not None,
                                         30.0), 'no ground truth')
         wall_route, sim_route = time.monotonic(), self.now()
@@ -631,9 +723,12 @@ class TestLocalization(unittest.TestCase):
                 self.assertTrue(completed, f'{run}: phase {phase} did not complete')
         finally:
             type(self).standing = False
-            for _ in range(20):
-                self.send(0.0, 0.0)
-                rclpy.spin_once(self.node, timeout_sec=0.05)
+            # Stop, and match what arrived up to the route's end with ground
+            # truth once it is MATCH_DELAY old.
+            route_end = self.now()
+            self.spin_until(lambda: self.now() >= route_end + MATCH_DELAY + 0.1, 30.0,
+                            lambda: self.send(0.0, 0.0))
+            self.match_with_ground_truth()
         self.node.get_logger().info(
             f'{run}: wall time {time.monotonic() - wall_start:.0f} s to the end of the route '
             f'({time.monotonic() - wall_route:.0f} s for its {self.now() - sim_route:.0f} s of '
@@ -680,6 +775,12 @@ class TestLocalization(unittest.TestCase):
                                           f'{errors[0][0]:.1f} m driven, not while standing')
             self.assertGreater(len([e for e in errors if e[2]]), 10,
                                f'{run}: too few estimates compared while standing')
+            # The pose in map before the first GNSS position (not checked,
+            # pilsbot/pilsbot_navigation#21) lasts at most UNFUSED_WINDOW.
+            first_pose = next(s.stamp for s in self.samples if s.estimate is not None)
+            self.assertLessEqual(errors[0][1] - first_pose, UNFUSED_WINDOW,
+                                 f'{run}: a pose in map from {first_pose:.2f} s, checked only '
+                                 f'from {errors[0][1]:.2f} s')
         else:
             # An estimate from where it is checked on: none until later
             # would leave the first metres unchecked.
@@ -697,12 +798,30 @@ class TestLocalization(unittest.TestCase):
             f'deg at {worst_heading[0]:.1f} m; mean position '
             f'{np.mean([entry[3] for entry in errors]):.2f} m; final {errors[-1][3]:.2f} m / '
             f'{math.degrees(errors[-1][4]):.1f} deg')
-        self.assertLessEqual(worst_heading[4], HEADING_TOLERANCE,
-                             f'{run}: heading error {math.degrees(worst_heading[4]):.1f} '
-                             f'deg at {worst_heading[0]:.1f} m driven')
-        self.assertLessEqual(worst_position[3], POSITION_TOLERANCE,
-                             f'{run}: position error {worst_position[3]:.2f} m at '
-                             f'{worst_position[0]:.1f} m driven')
+        # GNSS level (M8): against the receiver's worst error over the same
+        # stretch, by stamp (sim time).
+        type(self).checked_stretch = (errors[0][1], errors[-1][1])
+        gnss_errors = self.gnss_errors()
+        gnss = over_stretch(gnss_errors, *self.checked_stretch)
+        self.assertTrue(gnss, f'{run}: no fix matched to ground truth over the checked stretch')
+        # The limit from the whole stretch: no fix left out.
+        covered = coverage([stamp for stamp, _ in gnss_errors], *self.checked_stretch)
+        self.node.get_logger().info(
+            f'{run}: /fix over the checked stretch ({self.checked_stretch[0]:.2f} to '
+            f'{self.checked_stretch[1]:.2f} s): {covered.count} matched, '
+            f'{covered.rate:.2f} per s, largest gap {covered.largest_gap:.2f} s; '
+            f'{self.without_truth["/fix"]} fixes of the run without ground truth')
+        self.assertLessEqual(covered.largest_gap, FIX_MAX_GAP,
+                             f'{run}: /fix compared over the checked stretch with a gap of '
+                             f'{covered.largest_gap:.2f} s')
+        level = gnss_level(worst_position[3], worst_heading[4], gnss)
+        type(self).gnss_level = level
+        self.node.get_logger().info(f'{run}: GNSS level (M8): {level.describe()}: '
+                                    f'{"pass" if level.passed else "FAIL"}')
+        self.assertTrue(level.passed,
+                        f'{run}: not GNSS level (M8): {level.describe()}; worst position at '
+                        f'{worst_position[0]:.1f} m driven, worst heading at '
+                        f'{worst_heading[0]:.1f} m driven')
 
     def test_1_only_the_ekf_is_reset_by_the_heading_initialiser(self, backend, scenario):
         resets = [(driven, stamp_seconds(message.header.stamp),
@@ -752,8 +871,23 @@ class TestLocalization(unittest.TestCase):
         """Return the (latitude, longitude) map's origin must be at."""
         if datum(scenario) == 'site':
             return ORIGIN
+        # The first fix the test received, which must be the relay's first:
+        # stamped within the relay's period (1 Hz) of the sim's start, so
+        # none came before it. Had the test's subscription matched the relay
+        # only later, it would compare with a later fix than the datum's.
         first = next((fix for fix in self.fixes if has_position(fix)), None)
         self.assertIsNotNone(first, 'no /fix with a position')
+        self.assertLess(stamp_seconds(self.fixes[0].header.stamp), FIX_PERIOD,
+                        f'the test\'s first /fix is stamped '
+                        f'{stamp_seconds(self.fixes[0].header.stamp):.2f} s: it may have missed '
+                        f'the relay\'s first, the datum')
+        seen = self.fix_publisher_seen
+        self.node.get_logger().info(
+            f'{scenario}: the test saw /fix\'s publisher at '
+            f'{"(never)" if seen is None else f"{seen:.2f} s"}'
+            f' (sim; 0: before /clock); its first fix with a position is stamped '
+            f'{stamp_seconds(first.header.stamp):.2f} s, the first of all '
+            f'{stamp_seconds(self.fixes[0].header.stamp):.2f} s')
         return first.latitude, first.longitude
 
     def test_2_maps_origin_is_at_the_datum(self, backend, scenario):
@@ -778,8 +912,8 @@ class TestLocalization(unittest.TestCase):
                 f'Gazebo\'s world frame; the spawn point\'s antenna at ({antenna[0]:.2f}, '
                 f'{antenna[1]:.2f})')
             self.assertLess(math.hypot(east - antenna[0], north - antenna[1]),
-                            POSITION_TOLERANCE)
-            self.assertGreater(math.hypot(east, north), 2 * POSITION_TOLERANCE)
+                            FIX_NEAR_ANTENNA)
+            self.assertGreater(math.hypot(east, north), 2 * FIX_NEAR_ANTENNA)
 
     def test_3_from_ll_is_east_north_within_10_cm_at_100_m(self, backend, scenario):
         origin = self.datum(scenario)
@@ -825,32 +959,43 @@ class TestLocalization(unittest.TestCase):
 
         self.assertGreater(self.robot_in_map[topic], 0, f'no {topic}')
         self.assertTrue(self.filtered_fixes, 'no /gps/filtered')
-        # /gps/filtered is the estimate as latitude/longitude: within the
-        # tolerance of ground truth where the estimate is checked (with
-        # start_heading from the first estimate on, standing; else while
-        # driving). (Under rtabmap navsat_transform publishes one without a
-        # position, NaN, before rtabmap_map is placed.)
-        standing = checked_while_standing(backend, scenario)
-        checked_from = max(check_from(backend, scenario), 1.0)
-        compared = 0
-        for driven, stamp, latitude, longitude in self.filtered_fixes:
+        # /gps/filtered is the estimate as latitude/longitude, against
+        # ground-truth base_footprint: GNSS level (M8) over test_0's checked
+        # stretch, its limit from the fixes over that stretch. (Under rtabmap
+        # navsat_transform publishes one without a position, NaN, before
+        # rtabmap_map is placed.)
+        self.assertIsNotNone(self.gnss_level, 'no GNSS-level limit (test_0)')
+        for driven, _, latitude, longitude in self.filtered_fixes:
             if not (math.isfinite(latitude) and math.isfinite(longitude)):
                 self.assertEqual(backend, 'rtabmap', '/gps/filtered without a position')
                 self.assertLess(driven, MIN_TRACK, '/gps/filtered without a position')
-                continue
-            truth = self.ground_truth_at(stamp)
-            if truth is None:
-                continue
-            if standing:
-                if self.first_gnss is None or stamp < self.first_gnss + FUSED_AFTER:
-                    continue
-            elif driven < checked_from:
-                continue
-            east, north = lat_lon_to_enu(ORIGIN, latitude, longitude)
-            compared += 1
-            self.assertLess(math.hypot(east - truth[0], north - truth[1]), POSITION_TOLERANCE,
-                            f'/gps/filtered at {driven:.1f} m driven')
-        self.assertGreater(compared, 0, 'no /gps/filtered compared with ground truth')
+        # Matched with ground truth as they arrived (match_with_ground_truth),
+        # over the whole stretch: standing included with start_heading.
+        start, end = self.checked_stretch
+        compared = [s for s in self.filtered_samples if start <= s.stamp <= end]
+        covered = coverage([s.stamp for s in compared], start, end)
+        run = f'{backend}/{scenario}'
+        self.node.get_logger().info(
+            f'{run}: /gps/filtered over the checked stretch ({start:.2f} to {end:.2f} s): '
+            f'{covered.count} compared ({covered.rate:.1f} per s), largest gap '
+            f'{covered.largest_gap:.2f} s, the first at '
+            f'{compared[0].stamp if compared else math.nan:.2f} s; '
+            f'{self.without_truth["/gps/filtered"]} of the run without ground truth')
+        self.assertTrue(compared, 'no /gps/filtered compared with ground truth')
+        self.assertLessEqual(covered.largest_gap, FILTERED_MAX_GAP,
+                             f'{run}: /gps/filtered compared over the checked stretch with a gap '
+                             f'of {covered.largest_gap:.2f} s')
+        self.assertGreaterEqual(covered.rate, FILTERED_MIN_RATE,
+                                f'{run}: /gps/filtered compared {covered.rate:.1f} times per s')
+        worst = max(compared, key=lambda sample: sample.error)
+        standing = [s for s in compared if s.driven < 0.1]
+        self.node.get_logger().info(
+            f'{run}: /gps/filtered worst {worst.error:.2f} m at {worst.driven:.1f} m driven '
+            f'({len(standing)} compared before the robot moved); limit '
+            f'{self.gnss_level.limit:.2f} m')
+        self.assertLessEqual(worst.error, self.gnss_level.limit,
+                             f'/gps/filtered {worst.error:.2f} m off at {worst.driven:.1f} m '
+                             f'driven, not GNSS level (M8): {self.gnss_level.describe()}')
 
     def test_7_rtabmap_map_is_placed_at_rtabmaps_gnss_origin(self, backend, scenario):
         if backend != 'rtabmap':
