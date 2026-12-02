@@ -57,7 +57,7 @@ def rtabmap(**arguments):
 
 
 def rtabmap_with_gps(**arguments):
-    """Return rtabmap with gps:=true, which needs a new database (delete_db_on_start:=true)."""
+    """Return rtabmap with gps:=true on a new database (delete_db_on_start:=true)."""
     return rtabmap(gps='true', delete_db_on_start='true', **arguments)
 
 

@@ -25,9 +25,12 @@ fixes by more than 30 deg or 10 m), and the robot's pose in map as
 navsat_transform_node computes its transform (fromLL, toLL) and
 /gps/filtered. rtabmap finds the heading from its GNSS priors: no heading
 initialiser, and no start_heading. rtabmap starts a new database in every
-run (delete_db_on_start:=true; it takes a new GNSS origin in every run, and
-a continued database's priors are relative to the old one), by default
-~/.ros/rtabmap_localization.db, not mapping.launch.py's map.
+run (delete_db_on_start:=true), by default ~/.ros/rtabmap_localization.db,
+not mapping.launch.py's map: it takes a new GNSS origin in every run, and a
+continued database's earlier priors are relative to their own origins.
+delete_db_on_start:=false continues the database all the same, with one
+warning (mapping.launch.py logs it); multi-session mapping with GNSS is
+respecified later (pilsbot/pilsbot_navigation#16).
 mapping.launch.py's arguments input, sync and database_path pass through;
 gps and map_frame are this file's (backend:=rtabmap refuses them).
 
@@ -143,11 +146,14 @@ def generate_launch_description():
         # mapping.launch.py's, with other defaults under backend:=rtabmap.
         DeclareLaunchArgument(
             'delete_db_on_start', default_value='true', choices=['true', 'false'],
-            description='backend:=rtabmap: must be true (a new map in every run): rtabmap '
-                        'takes a new GNSS origin in every run.'),
+            description='backend:=rtabmap: true: a new map in every run. false: continue '
+                        'the database, with a warning: rtabmap takes a new GNSS origin in '
+                        'every run, so the earlier sessions\' priors disagree (respecified '
+                        'later).'),
         DeclareLaunchArgument(
             'database_path', default_value=RTABMAP_DATABASE,
-            description='backend:=rtabmap: rtabmap\'s database, deleted at the start.'),
+            description='backend:=rtabmap: rtabmap\'s database, deleted at the start '
+                        '(delete_db_on_start:=true).'),
         OpaqueFunction(function=launch_setup),
         # After launch_setup, which stops the launch on a wrong argument.
         IncludeLaunchDescription(
@@ -285,7 +291,7 @@ def rtabmap_map_offset_node(use_sim_time):
 
 
 def check_arguments(context, backend, heading):
-    """Stop the launch on arguments that would be ignored or that break rtabmap's map."""
+    """Stop the launch on arguments that would be ignored or that break the localisation."""
     if backend != 'rtabmap':
         # No mapping.launch.py: gps and map_frame mean nothing here.
         return
@@ -308,13 +314,9 @@ def check_arguments(context, backend, heading):
         raise RuntimeError(
             'publish_tf:=false is for backend:=ekf: rtabmap_map -> odom is rtabmap\'s, and '
             'nothing else would give odom its parent.')
-    if LaunchConfiguration('delete_db_on_start').perform(context) != 'true':
-        # mapping.launch.py refuses it too, but only after this file's
-        # nodes have started.
-        raise RuntimeError(
-            'backend:=rtabmap needs delete_db_on_start:=true: rtabmap (0.23) takes a new GNSS '
-            'origin in every run, and the priors already in a continued database are relative '
-            'to the old one.')
+    # delete_db_on_start:=false is allowed until multi-session mapping with
+    # GNSS is respecified (pilsbot/pilsbot_navigation#16): mapping.launch.py,
+    # included with gps:=true, logs the one warning.
 
 
 def launch_setup(context):

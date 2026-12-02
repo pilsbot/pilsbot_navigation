@@ -96,5 +96,5 @@ def launch_log(log_dir):
 
 
 def warnings_in(records):
-    """The messages of the records at warning level or above."""
+    """Return the messages of the records at warning level or above."""
     return [record.getMessage() for record in records if record.levelno >= logging.WARNING]
