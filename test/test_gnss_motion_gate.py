@@ -50,12 +50,87 @@ def test_stays_open_through_later_standstills_and_a_return_to_the_start():
     # carry fresh fixes.
     gate = MotionGate(threshold=0.5)
     gate.odometry(0.0, 0.0)
-    assert gate.odometry(1.0, 0.0) is True
+    gate.odometry(0.4, 0.0)
+    assert gate.odometry(0.8, 0.0) is True
 
     for _ in range(100):
-        assert gate.odometry(1.0, 0.0) is False  # opened before, not again
+        assert gate.odometry(0.8, 0.0) is False  # opened before, not again
+    assert gate.odometry(0.4, 0.0) is False
     assert gate.odometry(0.0, 0.0) is False
     assert gate.is_open
+
+
+def test_a_jump_while_standing_moves_the_start_pose():
+    # The controller resets its odometry to 0 (acker_diff_controller's
+    # reset() on deactivate/activate) while the robot stands 20 m from where
+    # the odometry started: one step longer than the threshold is a reset,
+    # not motion.
+    gate = MotionGate(threshold=0.5)
+    gate.odometry(20.0, -3.0)
+    gate.odometry(20.0, -3.0)
+
+    assert gate.odometry(0.0, 0.0) is False
+    assert not gate.is_open
+    assert gate.start == (0.0, 0.0)
+    assert gate.jumps == 1
+    assert gate.odometry(0.0, 0.0) is False
+
+    # Driving from the new start pose opens it as usual.
+    gate.odometry(0.3, 0.0)
+    assert gate.odometry(0.6, 0.0) is True
+
+
+def test_a_looping_bag_does_not_open_the_gate():
+    gate = MotionGate(threshold=0.5)
+    gate.odometry(5.0, 0.0)
+    gate.odometry(5.2, 0.0)  # 0.2 m: standing for the gate
+
+    assert gate.odometry(40.0, 2.0) is False  # the bag starts over elsewhere
+    assert gate.start == (40.0, 2.0)
+    assert gate.odometry(40.2, 2.0) is False
+    assert not gate.is_open
+
+
+def test_a_step_of_up_to_the_threshold_counts_as_motion():
+    gate = MotionGate(threshold=0.5)
+    gate.odometry(0.0, 0.0)
+    gate.odometry(0.1, 0.0)
+
+    assert gate.odometry(0.6, 0.0) is True
+    assert gate.jumps == 0
+
+
+def test_a_jump_after_the_gate_opened_keeps_it_open():
+    gate = MotionGate(threshold=0.5)
+    gate.odometry(0.0, 0.0)
+    gate.odometry(0.4, 0.0)
+    assert gate.odometry(0.8, 0.0) is True
+
+    assert gate.odometry(-30.0, 4.0) is False
+    assert gate.jumps == 1
+    assert gate.is_open
+
+
+@pytest.mark.parametrize('bad', [float('nan'), float('inf'), float('-inf')])
+def test_non_finite_odometry_is_ignored(bad):
+    gate = MotionGate(threshold=0.5)
+
+    assert gate.odometry(bad, 0.0) is False
+    assert gate.odometry(0.0, bad) is False
+    assert gate.start is None  # not a start pose either
+
+    gate.odometry(1.0, 2.0)
+    assert gate.odometry(bad, 2.0) is False
+    assert gate.odometry(1.0, bad) is False
+    assert not gate.is_open
+    assert gate.start == (1.0, 2.0)
+    assert gate.moved == 0.0
+    assert gate.ignored == 4
+
+    # The next finite position is one step from the last finite one.
+    assert gate.odometry(1.6, 2.0) is False  # 0.6 m in one step: a jump
+    assert gate.odometry(1.7, 2.0) is False
+    assert gate.odometry(2.15, 2.0) is True
 
 
 def test_the_threshold_is_a_parameter():
